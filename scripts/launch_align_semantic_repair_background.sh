@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export HF_HUB_OFFLINE=1
 cd "$(dirname "$0")/.."
 variant="${1:-stats}"
 if [[ "$variant" != stats && "$variant" != rank ]]; then

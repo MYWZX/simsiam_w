@@ -135,7 +135,7 @@ class Artifacts(unittest.TestCase):
         d,t=self.artifact('stats','agiqa3k');before=t.read_bytes()
         split=json.loads((d/'data_split_manifest.json').read_text())
         ctl={'metadata':{'data_split':{'dataset_ids_sha256':split['dataset_ids_sha256'],'split_indices_sha256':split['split_indices_sha256']}}}
-        with patch.object(study.protocol,'source',return_value={'sha256':training.SOURCE_SHA}),patch.object(study,'control',return_value=ctl),patch.object(study,'loaders_and_split',return_value=(None,split)),patch('subprocess.Popen',side_effect=AssertionError('no retraining')),patch('torch.cuda.is_available',side_effect=AssertionError('preflight is read-only')):
+        with patch.object(study,'check_text_cache',return_value={'synthetic':True}),patch.object(study.protocol,'source',return_value={'sha256':training.SOURCE_SHA}),patch.object(study,'control',return_value=ctl),patch.object(study,'loaders_and_split',return_value=(None,split)),patch('subprocess.Popen',side_effect=AssertionError('no retraining')),patch('torch.cuda.is_available',side_effect=AssertionError('preflight is read-only')):
             stream=io.StringIO()
             with contextlib.redirect_stdout(stream):
                 study.run(('stats',),study.DATASETS,self.pairs,None,continue_completed=True,preflight_only=True)
@@ -157,6 +157,19 @@ class Artifacts(unittest.TestCase):
         (d/'semantic_quality.json').write_text(json.dumps(manifest));self.seal_result(d,t)
         with self.assertRaisesRegex(ValueError,'snapshot'):study.verify('stats','agiqa3k',self.pairs)
 
+    def test_cache_failure_precedes_directory_creation_cuda_and_trainer(self):
+        split={'dataset_ids_sha256':'fixture','indices':{'train':[0],'val':[1],'test':[2]}}
+        ctl={'metadata':{'data_split':{'dataset_ids_sha256':'fixture','split_indices_sha256':digest(split['indices'])}}}
+        with patch.object(study.protocol,'source',return_value={'sha256':training.SOURCE_SHA}), \
+                patch.object(study,'control',return_value=ctl), \
+                patch.object(study,'loaders_and_split',return_value=(None,split)), \
+                patch.object(study,'check_text_cache',side_effect=RuntimeError('cache unavailable')), \
+                patch('subprocess.Popen',side_effect=AssertionError('no trainer')), \
+                patch('torch.cuda.is_available',side_effect=AssertionError('no CUDA needed')):
+            with self.assertRaisesRegex(RuntimeError,'cache unavailable'):
+                study.run(('stats',),('aigciqa2023',),self.pairs,None)
+        d,t=study.paths('stats','aigciqa2023');self.assertFalse(d.exists());self.assertFalse(t.exists())
+
     def test_zero_pair_epoch_is_valid_but_no_pair_in_entire_run_is_rejected(self):
         d,t=self.artifact('rank','agiqa3k');rows=study.parent.read_rows(t)
         def clear(row):
@@ -176,7 +189,7 @@ class Launcher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'scripts').mkdir();(root/'bin').mkdir()
             shutil.copy(ROOT/'scripts/launch_align_semantic_repair_background.sh',root/'scripts')
-            python=root/'bin/python';python.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$TRACE"\nif [[ "$*" == *preflight* && "${REJECT:-0}" == 1 ]]; then exit 2; fi\n');python.chmod(0o755)
+            python=root/'bin/python';python.write_text('#!/usr/bin/env bash\n[[ "$HF_HUB_OFFLINE" == 1 ]] || exit 99\nprintf "%s\\n" "$*" >> "$TRACE"\nif [[ "$*" == *preflight* && "${REJECT:-0}" == 1 ]]; then exit 2; fi\n');python.chmod(0o755)
             env=dict(os.environ,ABLATION_PYTHON=str(python),TRACE=str(root/'trace'),CUDA_VISIBLE_DEVICES='0',REJECT='1')
             command=['bash',str(root/'scripts/launch_align_semantic_repair_background.sh'),'rank']
             result=subprocess.run(command,env=env,capture_output=True,text=True)

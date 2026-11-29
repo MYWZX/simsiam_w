@@ -128,3 +128,51 @@ CUDA_VISIBLE_DEVICES=1 bash scripts/launch_align_semantic_repair_background.sh r
 bash scripts/run_align_semantic_repair.sh status --pairs-root run_logs/semantic_train_pairs_ai_review_v1
 bash scripts/run_align_semantic_repair.sh pack --pairs-root run_logs/semantic_train_pairs_ai_review_v1
 ```
+
+### 冻结文本编码器初始化下载失败
+
+`build_iqa_model → FrozenCLIPTextEncoder → Failed to download weights for tag 'openai'`
+表示尚在模型构建阶段，未进入第1轮。representation范围的本地预训练恢复不包含冻结CLIP文本主干，
+因此它仍需原始OpenAI权重；不能将`clip_pretrained`改为None或换成其他项目权重绕过错误。
+视觉模块的临时随机初始化提示不代表已经开始随机训练：完整模型构建成功后才执行严格本地表示迁移。
+
+本组入口现在在Python导入前启用`HF_HUB_OFFLINE=1`，preflight在创建输出目录/启动训练前，
+调用当前OpenCLIP版本的原始HF缓存解析器并记录实际缓存路径、SHA256。
+它只读取当前用户缓存，不构建模型、不联网、不修改框架、激活函数、参数来源或RNG流程。
+缓存内容的SHA是来源记录，不等于独立远端签名认证；权重张量有效性仍由真实加载核验。
+
+专用恢复工具默认只读，仅处理2023 stats/rank，明确不处理3K。检查原launch配置/来源、
+每组内部日志、仅含run_start/data_split的第0轮CSV、尚未载入模型且无优化器的元数据，
+同时拒绝任何权重/完成清单/训练记录/未知文件/符号链接/活跃训练进程。
+两组均核验且缓存可用后，`--execute`才将目录和CSV改名保留为`.failed_init_*`，写独立恢复记录，
+不删除、不训练。另一组错误原因不同或已经训练时，两组都不会移动。
+
+```bash
+git pull --ff-only origin work
+HF_HUB_OFFLINE=1 /home/sll/anaconda3/envs/WZX-AI/bin/python \
+  scripts/recover_semantic_repair_init.py \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1 --execute
+```
+
+只有成功打印`Preserved:`和恢复记录后，接续原队列；已完成3K会严格核验并跳过：
+
+```bash
+CUDA_VISIBLE_DEVICES=0 bash scripts/launch_align_semantic_repair_background.sh stats \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+CUDA_VISIBLE_DEVICES=1 bash scripts/launch_align_semantic_repair_background.sh rank \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+```
+
+如果报`Original CLIP cache unavailable offline`，尚未移动任何失败目录。
+需在有网络时下载相同原始权重至同一用户HF缓存，再执行恢复命令；这是下载，不启动模型或训练：
+
+```bash
+HF_HUB_OFFLINE=0 /home/sll/anaconda3/envs/WZX-AI/bin/python - <<'PY'
+from open_clip.pretrained import get_pretrained_cfg, download_pretrained
+spec = get_pretrained_cfg('ViT-L-14', 'openai')
+print(download_pretrained(spec))
+PY
+```
+
+下载仍因网络断开失败时保留全部输出，先解决HF访问或在可联网机器下载同一来源后迁移缓存。
+不得通过删除完成标记、伪造选模清单或重训已完成3K来解决初始化网络问题。

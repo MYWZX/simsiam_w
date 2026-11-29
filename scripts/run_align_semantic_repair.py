@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+os.environ['HF_HUB_OFFLINE'] = '1'
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from scripts.run_align_representation import verify_comparison
 from scripts.run_align_40plus20 import verify_lrs, verify_step_budget
 from utils import semantic_training as training, semantic_diagnostics as diagnostics
 from utils.refit_protocol import digest, file_digest, split_manifest, image_identity_order
+from scripts.semantic_repair_offline import check_text_cache
 
 VERSION = 'projection_only_v1_v2_align_semantic_repair_v1'
 DATASETS = ('agiqa3k', 'aigciqa2023')
@@ -263,6 +265,9 @@ def run(variants,datasets,pairs_root,models_file,continue_completed=False,dry_ru
                     or digest(split['indices'])!=current['split_indices_sha256']):raise ValueError('Actual source control split changed')
             if variant=='rank':training.ReviewedTrainPairs(c,loaders)
             pending.append((variant,ds,c,split))
+    if pending:
+        cache = check_text_cache(pending[0][2])
+        print('[OFFLINE CLIP CACHE]', json.dumps(cache))
     if preflight_only:
         print('Preflight passed; no trainer started. Pending:',[(v,ds) for v,ds,_,_ in pending]);return
     if pending and not torch.cuda.is_available():raise RuntimeError('CUDA server required; cloud CPU training refused')
@@ -277,12 +282,14 @@ def run(variants,datasets,pairs_root,models_file,continue_completed=False,dry_ru
             region_word_initialization=ctl['metadata']['region_word_initialization'],
             dataset_ids_sha256=split['dataset_ids_sha256'],split_indices_sha256=digest(split['indices'])))
         write_json(d/'launch_manifest.json',dict(version=VERSION,variant=variant,dataset=ds,
-            source=fingerprint,config_sha256=file_digest(d/'launch_config.yaml')))
+            source=fingerprint,config_sha256=file_digest(d/'launch_config.yaml'),original_text_cache=cache))
         command=[sys.executable,'-u','train_cm_iqa.py','--config',str(d/'launch_config.yaml')]
         with (d/'console.log').open('x') as log:
             process=subprocess.Popen(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
             for line in process.stdout:log.write(line);log.flush();print(line,end='',flush=True)
-            if process.wait()!=0:raise RuntimeError('Trainer failed; outputs preserved: '+str(d))
+            code = process.wait()
+            if code != 0:
+                raise RuntimeError(f'Trainer exited {code}; inspect {d / "console.log"}; outputs preserved: {d}')
         # Derived metadata/logs only; weight hashes live in snapshot manifests.
         files=[p for p in d.iterdir() if p.is_file() and p.suffix in ('.json','.jsonl','.yaml','.log')]
         write_json(d/'completion_manifest.json',dict(version=VERSION,files_sha256={p.name:file_digest(p) for p in files},csv_sha256=file_digest(table)))
