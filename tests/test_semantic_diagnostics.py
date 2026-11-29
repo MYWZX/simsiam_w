@@ -181,13 +181,14 @@ class FrozenIntegrationTests(unittest.TestCase):
                 records[role]=dict(spec=spec,cfg=c,selected=result,metadata={'checkpoint':{'sha256':'source'}},
                     checkpoint=str(folder/'semantic_quality.pth'),sha256=diag.digest(folder/'semantic_quality.pth'),manifest=str(folder/'semantic_quality.json'),table='synthetic')
             base=dict(row_index=1,image_path=str(image),image_sha256=diag.digest(image),original_prompt='a',reviewer='human',review_note='Synthetic relative-label fixture')
-            cases=[dict(base,case_id='1_entity',category='entity',edited_prompt='b',review_status='confirmed_original_better'),
-                   dict(base,case_id='1_color',category='color',edited_prompt='c',review_status='candidate')]
+            cases=[dict(base,case_id='1_entity',category='entity',edited_prompt='b',review_status='confirmed_original_better',focus_original='a',focus_edited='b'),
+                   dict(base,case_id='1_color',category='color',edited_prompt='c',review_status='candidate',focus_original='a',focus_edited='c')]
             document=dict(version='semantic_pairs_v1',dataset='agiqa3k',split='val',cases=cases)
             def build(c,p):
                 m=fixture.model(c);m.backbone.text_encoder.tokenizer.decode=lambda ids:'content';return m
             with patch.object(diag,'snapshot_evidence',side_effect=lambda root,s:copy.deepcopy(records[s['role']])),patch.object(cli,'validate_cohort_cases',return_value='synthetic'),patch.object(diag,'validate_config'),patch('train_cm_iqa.build_iqa_model',side_effect=build),patch('train_cm_iqa.train_one_epoch',side_effect=AssertionError('no training')),patch('torch.optim.AdamW',side_effect=AssertionError('no optimizer')):
                 cli.run(items,document,root/'results','cpu',True,1)
+                cli.run(items,document,root/'probed','cpu',True,0,token_probe=True)
             report=diag.read_json(root/'results/report.json')
             self.assertFalse(report['training_started'])
             self.assertEqual(report['input_cases_sha256'],diag.digest(root/'results/input_cases.json'))
@@ -198,6 +199,12 @@ class FrozenIntegrationTests(unittest.TestCase):
             self.assertEqual(len(list((root/'results/figures').glob('*.png'))),2)
             metadata=[diag.read_json(p) for p in (root/'results/maps').glob('*.json')]
             self.assertTrue(any(m['original_scope']=='whole_prompt_only_no_token_map' for m in metadata))
+            probed=diag.read_json(root/'probed/token_probe.json')
+            self.assertEqual(probed['summary']['baseline']['all']['focus_available_N'],0)
+            self.assertEqual(probed['summary']['region_tau01']['all']['focus_available_N'],1)
+            self.assertEqual(probed['summary']['region_tau01']['all']['candidate_excluded_N'],1)
+            with (root/'probed/token_scores.csv').open() as f:token_rows=list(csv.DictReader(f))
+            self.assertTrue(token_rows);self.assertTrue(all(x['model']=='region_tau01' for x in token_rows))
             with patch('torch.load',side_effect=AssertionError('packing cannot load weights')):cli.pack(root/'results',root/'results.tar.gz')
             import tarfile
             with tarfile.open(root/'results.tar.gz') as tar:self.assertFalse(any(x.endswith(('.pth','.pt','.bin')) for x in tar.getnames()))

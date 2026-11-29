@@ -2,6 +2,62 @@
 
 本工具不训练、不建立优化器、不修改实验目录，不从预训练权重或日志拼造下游模型。比较原最好基线与固定温度0.1的区域—词元分支，均采用既定验证Quality SROCC选出的完整60轮模型。输出CSV、人工复核状态、分支排序统计、门控变化、匹配热图及HTML报告。
 
+## 新增：改动词匹配 → 汇总 → 评分定位（不训练）
+
+`run --token-probe`使用原来的完整快照及已复核案例，在**同一次实际前向**中用临时钩子观察区域/文本投影、空间权重及逐词匹配输出。没有新增网络、优化器、教师权重或另一条评分路径；不改变温度、coverage、评分头及任何训练配置。默认关闭，旧run命令行为保留。
+
+新增文件：
+
+- `token_scores.csv`：原/改描述每个有效BPE片段的真实检索余弦、加权区域余弦、最大/平均区域余弦、检索向量范数、实际coverage权重、空间熵等。基线没有词元区域匹配路径，不能在此表伪造对应行。
+- `focus_comparison.csv`：每个模型/案例的改动词匹配、全部BPE平均匹配、最低BPE匹配、池化向量余弦及原有全局/局部/最终评分的原值与差值；另有门控贡献分解。
+- `token_probe.json`、`token_probe.html`：完整记录、复核来源及分方向计数；原有`scores.csv`、`report.json`继续保留。
+
+设空间权重为`a_ij`，实际归一化区域和文本特征为`v_i`、`t_j`，导出的`retrieved_cosine`是：
+
+`m_j = cos(sum_i a_ij * v_i, t_j)`。
+
+它与`sum_i a_ij * cos(v_i,t_j)`是两个不同量，CSV分别记录，不能混称。探针优先使用真实`token_coverage`的`match`输出，并核对同次投影/权重重新计算值。`pooled_cosine`是实际模块返回的汇总视觉/文本向量之间的余弦，仅为诊断标量，不冒充MLP最终评分。
+
+`focus_match`只对**唯一找到的改动词BPE序列**的`m_j`取算术均值。多片段不等于多个人工标注词。原/改Prompt必须只发生与`focus_original`/`focus_edited`相符的一处替换；缺少声明或改动多个部分会拒绝运行。词元序列缺失、多个位置相同或被mask排除时，保留不可用状态，不回退到整句均值。原基线则明确为`not_available_baseline_whole_prompt`。
+
+差值均为原描述减修改描述；`±1e-6`内标为tie，不解释为可靠语义差异。余弦与sigmoid评分的量纲/标度不同，比较各自原/改方向，不用两种差值之比声称信号衰减。只有`confirmed_original_better`参与方向正确率，候选/等价案例不参与，缺失时为null而不是0。模型辅助初审记录会原样保留，不称为独立人工金标准。
+
+“focus正、local负”仅**符合**汇总/评分过程丢失该词信号的解释，不能证明是MLP单独导致：编辑会同时改变其他上下文化词元。热图相似也不代表匹配失败，颜色不同的描述可以合理关注同一物体。本轮数据集/类别样本少，不能据此作总体性能或因果结论。
+
+当前服务器已有四个semantic_capture模型和复核文件时，在两个终端分别执行（每条只执行一次，独立新目录，不重训）：
+
+```bash
+git pull --ff-only origin work
+
+CUDA_VISIBLE_DEVICES=0 bash scripts/run_alignment_semantic_diagnostics.sh run \
+  --models run_logs/semantic_capture_plan_v1/models.json \
+  --cases run_logs/semantic_reviewed_v1/agiqa3k/pairs.json \
+  --output run_logs/semantic_token_probe_3k_v1 \
+  --token-probe --figures 0
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=1 bash scripts/run_alignment_semantic_diagnostics.sh run \
+  --models run_logs/semantic_capture_plan_v1/models.json \
+  --cases run_logs/semantic_reviewed_v1/aigciqa2023/pairs.json \
+  --output run_logs/semantic_token_probe_2023_v1 \
+  --token-probe --figures 0
+```
+
+`--figures 0`省去重复的大PNG；并不减少词元、案例或评分导出。若要重新生成注意力图可不传此选项。全部完成后打包小型数值结果：
+
+```bash
+bash scripts/run_alignment_semantic_diagnostics.sh pack \
+  --input run_logs/semantic_token_probe_3k_v1 \
+  --output semantic_token_probe_3k_v1_numeric.tar.gz --numeric-only
+
+bash scripts/run_alignment_semantic_diagnostics.sh pack \
+  --input run_logs/semantic_token_probe_2023_v1 \
+  --output semantic_token_probe_2023_v1_numeric.tar.gz --numeric-only
+```
+
+`--numeric-only`仅打包CSV/JSON/NPZ，保留词元和来源记录，排除PNG/PDF/HTML以及所有大模型权重。普通`pack`仍保留可视化文件。
+
 ## 必须先确认权重
 
 历史普通下游和双选模运行默认只把所选权重留在内存，CSV不是模型检查点。默认只检查各自精确run_id目录中的：

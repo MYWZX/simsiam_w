@@ -199,7 +199,8 @@ def summarize(rows):
     return report
 
 
-def infer(model,image,prompt,focus=''):
+def infer(model,image,prompt,focus='',token_probe=False):
+    from contextlib import nullcontext
     from models.alignment_evidence import truncation_flags
     with torch.inference_mode():
         if bool(truncation_flags(model.backbone.text_encoder,[prompt],image.device)[0]):
@@ -208,7 +209,11 @@ def infer(model,image,prompt,focus=''):
     if model.align_region_word is not None:
         handle=model.align_region_word.register_forward_hook(lambda m,a,o:captured.update(weights=o[2].detach().float().cpu()[0]))
     try:
-        with torch.inference_mode():out=model.forward_single(image,[prompt])
+        if token_probe:
+            from utils.semantic_token_probe import RegionTokenCapture
+            probe=RegionTokenCapture(model.align_region_word)
+        else:probe=nullcontext()
+        with torch.inference_mode(),probe:out=model.forward_single(image,[prompt])
     finally:
         if handle is not None:handle.remove()
     result={name:float(out[key].reshape(-1)[0]) for name,key in dict(quality='s_quality',global_score='s_align_global',
@@ -234,4 +239,8 @@ def infer(model,image,prompt,focus=''):
     side=math.isqrt(len(attention))
     if side*side!=len(attention):raise ValueError('Unsupported non-square diagnostic token grid')
     result.update(map=attention.reshape(side,side).numpy(),token_maps=matrix.numpy(),tokens=tokens,map_scope=scope)
+    if token_probe:
+        token_ids=out.get('text_token_ids')
+        result['token_probe']=probe.report(token_ids[0] if token_ids is not None else None,
+            model.backbone.text_encoder.tokenizer,focus)
     return result

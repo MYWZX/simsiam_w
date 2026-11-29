@@ -140,13 +140,16 @@ def figure(case,model_label,a,b,path):
     fig.savefig(path,dpi=300);plt.close(fig)
 
 
-def run(items,document,output,device,include_candidates,figures,case_source=None,case_sha=None):
+def run(items,document,output,device,include_candidates,figures,case_source=None,case_sha=None,token_probe=False):
     diag.validate_cases(document);ds=document['dataset']
     selected=[s for s in items if s['dataset']==ds]
     if {s['role'] for s in selected}!=set(diag.ROLES):raise ValueError('Both declared model roles required for the comparison')
     records=[diag.snapshot_evidence(ROOT,s) for s in selected]
     cases=[c for c in document['cases'] if c['review_status'].startswith('confirmed_') or (include_candidates and c['review_status']=='candidate')]
     if not cases:raise ValueError('No confirmed pairs. Review first; --include-candidates is unlabelled visual inspection only.')
+    if token_probe:
+        from utils.semantic_token_probe import validate_focused_edit
+        for case in cases:validate_focused_edit(case)
     for record in records:
         record['membership_evidence']=validate_cohort_cases(document,record['cfg'],record['spec']['run_dir'],record['metadata'])
     if device.startswith('cuda') and not torch.cuda.is_available():raise RuntimeError('Requested CUDA unavailable; no inference started')
@@ -161,7 +164,8 @@ def run(items,document,output,device,include_candidates,figures,case_source=None
             pair=[]
             for key,focus in [('original_prompt','focus_original'),('edited_prompt','focus_edited')]:
                 token=(c['image_sha256'],c[key],c.get(focus,''))
-                if token not in cache:cache[token]=diag.infer(model,image,c[key],c.get(focus,''))
+                if token not in cache:
+                    cache[token]=diag.infer(model,image,c[key],c.get(focus,''),token_probe=True) if token_probe else diag.infer(model,image,c[key],c.get(focus,''))
                 pair.append(cache[token])
             a,b=pair
             if abs(a['quality']-b['quality'])>1e-5:raise ValueError('Text-independent Quality output changed between same-image prompts')
@@ -222,16 +226,64 @@ def run(items,document,output,device,include_candidates,figures,case_source=None
             'candidate_pairs_excluded_from_accuracy':True,
             'figure_selection':'alternating worst/best reviewed score drops, then unlabelled cases; all CSV rows retained',
             'heatmap_note':'Shared probability color scale; baseline maps condition on whole Prompt, never pretend word-specific evidence.'}
+    if token_probe:
+        report['token_probe']=export_token_probe(output,document,rows,predictions,report['input_cases_sha256'])
     diag.write_json(output/'report.json',report)
     (output/'report.html').write_text('<!doctype html><meta charset="utf-8"><h1>Frozen semantic diagnostics / validation</h1>'
-        '<p>Only human-confirmed relative ordering enters accuracy. See report.json for N and candidates.</p>'
+        '<p>Only reviewed relative-order pairs enter accuracy. Review provenance may be model-assisted, '
+        'not independent human ground truth. See input_cases.json and report.json.</p>'
         '<pre>'+html.escape(json.dumps(report['summary'],ensure_ascii=False,indent=2))+'</pre>'
+        +('<p><a href="token_probe.html">Focused BPE / pooling / score diagnostic</a></p>' if token_probe else '')
         +''.join(f'<img src="figures/{p.name}" style="max-width:100%">' for p in figure_paths))
     print(output/'report.html')
 
 
-def pack(directory,destination):
+def export_token_probe(output,document,rows,predictions,case_sha):
+    from utils import semantic_token_probe as probe
+    comparisons=[];tokens=[];raw=[]
+    for row in rows:
+        original,edited=predictions[(row['model'],row['case_id'])]
+        comparisons.append(probe.compare(row,original,edited))
+        raw.append(dict(model=row['model'],model_run_id=row['model_run_id'],case_id=row['case_id'],
+                        original=original['token_probe'],edited=edited['token_probe']))
+        for side,prediction in [('original',original),('edited',edited)]:
+            for token in prediction['token_probe']['tokens']:
+                tokens.append(dict(model=row['model'],model_run_id=row['model_run_id'],case_id=row['case_id'],
+                    category=row['category'],review_status=row['review_status'],side=side,
+                    focus=row['focus_'+side],**token))
+    # A baseline-only/missing-focus report must still have explicit unavailable
+    # comparisons and valid token CSV headers; never invent a token score.
+    for name,records,fields in [('focus_comparison.csv',comparisons,list(comparisons[0])),
+                              ('token_scores.csv',tokens,list(tokens[0]) if tokens else
+                               ['model','model_run_id','case_id','category','review_status','side','focus','position','token_id','piece','is_focus','retrieved_cosine'])]:
+        with (output/name).open('x',newline='') as f:
+            writer=csv.DictWriter(f,fieldnames=fields);writer.writeheader();writer.writerows(records)
+    report=dict(version=probe.VERSION,training_started=False,input_cases_sha256=case_sha,
+        review_provenance=document.get('review_provenance'),epsilon=probe.EPSILON,
+        summary=probe.summarize(comparisons),comparisons=comparisons,forwards=raw,
+        notes=[
+            'Cosines and spatial weights are not calibrated confidence or annotated word-region correspondence.',
+            'Compare within-quantity original/edited signs. Cosine and sigmoid-score deltas have different scales; their magnitude ratio is not an attenuation estimate.',
+            'Focus is a uniquely located BPE sequence; multiple pieces are averaged. Missing/ambiguous focus is unavailable, not whole-Prompt fallback.',
+            'Baseline has no corresponding region/BPE matching path: its token fields are explicitly unavailable.',
+            'Positive delta means original minus edited > epsilon. Only confirmed_original_better pairs enter directional summaries; candidates/equivalents do not.',
+            'Focus-positive/local-negative is compatible with loss of signal during aggregation/scoring, not proof the MLP caused it. Other contextual tokens also change.',
+            'Heatmap similarity alone does not imply failure: different attributes can correctly attend to the same object.',
+            'No training, optimizer, new weight source, scorer, temperature, or coverage modification.'])
+    diag.write_json(output/'token_probe.json',report)
+    header=list(comparisons[0])
+    table='<table><thead><tr>'+''.join('<th>'+html.escape(x)+'</th>' for x in header)+'</tr></thead><tbody>'
+    table+=''.join('<tr>'+''.join('<td>'+html.escape(str(row[k]))+'</td>' for k in header)+'</tr>' for row in comparisons)+'</tbody></table>'
+    (output/'token_probe.html').write_text('<!doctype html><meta charset="utf-8"><title>Focused BPE diagnostics</title>'
+        '<style>body{font:14px sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:5px}th{position:sticky;top:0;background:white}</style>'
+        '<h1>Focused BPE / pooling / scoring</h1><p>'+html.escape(' '.join(report['notes']))+'</p>'
+        '<pre>'+html.escape(json.dumps(report['summary'],ensure_ascii=False,indent=2))+'</pre>'+table)
+    return dict(version=probe.VERSION,report='token_probe.json',summary=report['summary'])
+
+
+def pack(directory,destination,numeric_only=False):
     allowed={'.csv','.json','.html','.png','.pdf','.npz'}
+    if numeric_only:allowed={'.csv','.json','.npz'}
     if not (directory/'report.json').is_file():raise ValueError('A completed diagnostic report is required')
     if not diag.read_json(directory/'report.json').get('input_cases_sha256'):
         raise ValueError('Diagnostic report has no reviewed-case fingerprint')
@@ -247,11 +299,16 @@ def main():
     p.add_argument('--models',type=Path);p.add_argument('--dataset',choices=diag.DATASETS)
     p.add_argument('--output',type=Path,required=True);p.add_argument('--cases',type=Path);p.add_argument('--input',type=Path)
     p.add_argument('--limit',type=int,default=24);p.add_argument('--figures',type=int,default=12)
-    p.add_argument('--device',default='cuda');p.add_argument('--include-candidates',action='store_true');a=p.parse_args()
+    p.add_argument('--device',default='cuda');p.add_argument('--include-candidates',action='store_true')
+    p.add_argument('--token-probe',action='store_true',help='Observe actual focus-BPE matches and compare with pooled/head scores; no training')
+    p.add_argument('--numeric-only',action='store_true',help='pack only CSV/JSON/NPZ, excluding large renderings')
+    a=p.parse_args()
     if a.limit<1 or a.figures<0:p.error('Positive limit and nonnegative figure count required')
+    if a.token_probe and a.action!='run':p.error('--token-probe is only supported with run')
+    if a.numeric_only and a.action!='pack':p.error('--numeric-only is only supported with pack')
     if a.action=='pack':
         if a.input is None:p.error('pack requires --input')
-        pack(a.input,a.output);return
+        pack(a.input,a.output,a.numeric_only);return
     items=specs(a.models)
     if a.action=='audit':
         report=audit(items);a.output.parent.mkdir(parents=True,exist_ok=True);diag.write_json(a.output,report);print(json.dumps(report,ensure_ascii=False,indent=2))
@@ -264,5 +321,5 @@ def main():
         if a.cases is None:p.error('run requires --cases')
         before=diag.digest(a.cases);document=diag.read_json(a.cases)
         if diag.digest(a.cases)!=before:raise ValueError('Cases changed while being read')
-        run(items,document,a.output,a.device,a.include_candidates,a.figures,a.cases,before)
+        run(items,document,a.output,a.device,a.include_candidates,a.figures,a.cases,before,token_probe=a.token_probe)
 if __name__=='__main__':main()
