@@ -81,3 +81,29 @@ bash scripts/run_align_semantic_repair.sh pack
 可用`--variant stats`或`--variant rank`分别核验/打包；`--dataset agiqa3k`/`aigciqa2023`限制单个数据集。输出新run_id与新目录，不删除失败目录或旧实验。梯度探针不可用记录单独报告，不把其nonfinite状态当作训练失败，也不据此声称梯度冲突；损失、完成状态、来源和预算会独立检查。
 
 新结果需同时报告质量和一致性SROCC/PLCC、两套选模及训练配对覆盖率，再决定是否替代旧基线。当前12个验证诊断案例不进入训练，不用来直接拟合新评分头。
+
+### 在服务器本地应用复核数据
+
+复核JSON仅通过用户对话交付并保存在服务器本地，不随代码上传到GitHub。将对话中的复核数据保存为`run_logs/semantic_train_visual_review_v1.json`，再运行下面的通用导入命令。
+
+应用器检查源候选JSON与实际看过的JPEG预览集合指纹，保持原Prompt、候选文本、图像身份及划分不变，写入独立新目录，不封存或训练。来源不符或目标已存在就停止。模型辅助复核必须保留`human_review_completed=false`，不能称为独立人工金标准；小规模配对仅用于探索性训练。
+
+```bash
+/home/sll/anaconda3/envs/WZX-AI/bin/python scripts/apply_semantic_train_review_v1.py \
+  --review-bundle run_logs/semantic_train_visual_review_v1.json
+
+bash scripts/run_align_semantic_repair.sh seal-pairs \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+
+CUDA_VISIBLE_DEVICES=1 bash scripts/launch_align_semantic_repair_background.sh rank \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+```
+
+新目录每个数据集包含`pairs.json`、逐项依据`review_records.csv`和`review_audit.json`。封存时再次核验实际训练成员与原始图像SHA；封存后的SHA绑定到训练配置，不能覆盖或重新标注后继续冒充同一次实验。stats组不需要重跑。
+
+之后核验/打包rank均传同一个pairs-root（stats配置不受该路径影响）：
+
+```bash
+bash scripts/run_align_semantic_repair.sh status --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+bash scripts/run_align_semantic_repair.sh pack --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+```
