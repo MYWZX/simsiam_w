@@ -82,6 +82,27 @@ bash scripts/run_align_semantic_repair.sh pack
 
 新结果需同时报告质量和一致性SROCC/PLCC、两套选模及训练配对覆盖率，再决定是否替代旧基线。当前12个验证诊断案例不进入训练，不用来直接拟合新评分头。
 
+## 打包时找不到task_gradient_probe.jsonl
+
+本组继承的固定温度配置默认没有`train.task_gradient_probe`，所以训练不应生成这个文件；CSV中的`evidence_*`前向统计是另一类诊断，仍按原要求核查。旧核验器无条件读取任务梯度文件是脚本错误，不代表该次训练失败，也不需要因此重训。
+
+修复后的核验器按原launch配置判断：未启用则明确报告`not_enabled`，不新建文件、不填零、不重建梯度，也不修改原配置或完成清单；若确实启用则仍要求真实、完整、格式正确的记录，nonfinite观测单独保留。完成清单已经声明存在却丢失的文件仍属完整性错误，不会放行。打包增加派生`task_gradient_audit.json`，仅写入压缩包，不改实验目录。
+
+若旧错误在3K结束后中断队列，先核验状态；已完成项会跳过，仅启动尚未开始的2023。运行中的/不完整目录仍拒绝覆盖，不要删除已有结果或重新跑已完成3K。
+
+```bash
+git pull --ff-only origin work
+bash scripts/run_align_semantic_repair.sh status --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+
+# 仅在2023显示pending、原队列已退出时接续；后台脚本自带--continue
+CUDA_VISIBLE_DEVICES=0 bash scripts/launch_align_semantic_repair_background.sh stats
+CUDA_VISIBLE_DEVICES=1 bash scripts/launch_align_semantic_repair_background.sh rank \
+  --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+
+# 四项均complete后
+bash scripts/run_align_semantic_repair.sh pack --pairs-root run_logs/semantic_train_pairs_ai_review_v1
+```
+
 ### 在服务器本地应用复核数据
 
 复核JSON仅通过用户对话交付并保存在服务器本地，不随代码上传到GitHub。将对话中的复核数据保存为`run_logs/semantic_train_visual_review_v1.json`，再运行下面的通用导入命令。

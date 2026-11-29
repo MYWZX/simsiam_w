@@ -3,6 +3,7 @@ import argparse
 import copy
 import csv
 import html
+import io
 import json
 import math
 import os
@@ -123,12 +124,40 @@ def paths(variant,dataset):
     return ROOT/'outputs'/name,ROOT/'outputs'/(name+'.csv')
 
 
+def audit_training_probe(c,directory):
+    """Diagnostic activation follows the actual launch configuration.
+
+    This study inherits fixed-temperature configs WITHOUT task_gradient_probe.
+    Forward evidence statistics are distinct and remain mandatory in the CSV.
+    """
+    path=Path(directory)/'task_gradient_probe.jsonl'
+    configured=c['train'].get('task_gradient_probe')
+    if not configured:
+        if path.exists():
+            raise ValueError('Unexpected task gradient file for a disabled probe; preserve and inspect provenance')
+        return dict(version='semantic_repair_gradient_audit_v1',enabled=False,status='not_enabled',
+            reason='Launch config did not enable task_gradient_probe; no task gradient measurements were requested.',
+            raw_file=None,raw_sha256=None,gradient_conflict_assessable=False)
+    if configured!={'version':'same_forward_v1','epochs':[1,10,30,60],'batches':2}:
+        raise ValueError('Unsupported configured task gradient schedule')
+    if not path.is_file():
+        raise ValueError('Enabled task gradient probe file is missing; no records will be reconstructed')
+    from utils.task_gradient_audit import audit_probe_records
+    audit=audit_probe_records([json.loads(x) for x in path.read_text().splitlines()],'aregionword')
+    if audit['unavailable_group_records']:
+        print('[DIAGNOSTIC WARNING] Raw unavailable gradients retained; results verified separately:',audit['unavailable_group_records'])
+    return dict(version='semantic_repair_gradient_audit_v1',enabled=True,status=audit['diagnostics_status'],
+        raw_file=path.name,raw_sha256=file_digest(path),observations=audit,
+        gradient_conflict_assessable=audit['diagnostics_status']=='complete')
+
+
 def verify(variant,dataset,pairs_root=DEFAULT_PAIRS):
     d,table=paths(variant,dataset)
     if not (d/'completion_manifest.json').is_file():
         raise RuntimeError('Pending/interrupted experiment; preserve all outputs: '+str(d))
     done=diagnostics.read_json(d/'completion_manifest.json')
     for name,sha in done['files_sha256'].items():
+        if not (d/name).is_file():raise ValueError('Completed artifact missing: '+name)
         if file_digest(d/name)!=sha:raise ValueError('Completed artifact changed: '+name)
     if file_digest(table)!=done['csv_sha256']:raise ValueError('Completed CSV changed')
     c=config(variant,dataset,pairs_root)
@@ -208,10 +237,9 @@ def verify(variant,dataset,pairs_root=DEFAULT_PAIRS):
         extra=129 if variant=='stats' and group['name']=='align' else 0
         if (group['parameter_count']!=old['parameter_count']+extra or group['lr']!=old['lr']
                 or group['weight_decay']!=old['weight_decay']):raise ValueError('Existing optimizer membership/LR changed')
-    from utils.task_gradient_audit import audit_probe_records
-    audit=audit_probe_records([json.loads(x) for x in (d/'task_gradient_probe.jsonl').read_text().splitlines()],'aregionword')
-    if audit['unavailable_group_records']:
-        print('[DIAGNOSTIC WARNING] Raw unavailable gradients retained; results verified separately:',audit['unavailable_group_records'])
+    audit=audit_training_probe(c,d)
+    if not audit['enabled']:
+        print('[TASK GRADIENT] not_enabled:',c['run_id'],'(training/results verified separately)')
     return d,table
 
 
@@ -262,10 +290,11 @@ def run(variants,datasets,pairs_root,models_file,continue_completed=False,dry_ru
 
 
 def pack(variants,datasets,pairs_root,destination):
-    files=set()
+    files=set();probe_reports={}
     for v in variants:
         for ds in datasets:
             d,table=verify(v,ds,pairs_root);files.add(table)
+            probe_reports[config(v,ds,pairs_root)['run_id']]=audit_training_probe(config(v,ds,pairs_root),d)
             files.update(p for p in d.iterdir() if p.is_file() and p.suffix in ('.json','.jsonl','.yaml','.log'))
             control_record=diagnostics.read_json(d/'control_reference.json');ct=Path(control_record['table'])
             if file_digest(ct)!=control_record['csv_sha256']:raise ValueError('Control CSV changed')
@@ -277,6 +306,11 @@ def pack(variants,datasets,pairs_root,destination):
         for p in sorted(files):
             if p.is_symlink():raise ValueError('Refuse symlinked result artifacts')
             tar.add(p,arcname=str(p.relative_to(ROOT)),recursive=False)
+        data=json.dumps(dict(version='semantic_repair_gradient_audit_v1',runs=probe_reports,
+            note='Training results, source, selection, optimizer, loss, split, budget and selected weight SHA were verified independently. '
+                 'not_enabled is not a zero gradient or evidence of no conflict; no records were fabricated.'),
+            ensure_ascii=False,indent=2,allow_nan=False).encode()
+        entry=tarfile.TarInfo('task_gradient_audit.json');entry.size=len(data);tar.addfile(entry,io.BytesIO(data))
     print(destination)
 
 

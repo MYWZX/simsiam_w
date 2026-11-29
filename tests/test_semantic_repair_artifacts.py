@@ -1,5 +1,6 @@
 """Completed synthetic protocol evidence, tamper rejection, packaging and launcher."""
 import copy
+import contextlib
 import csv
 import io
 import json
@@ -74,14 +75,9 @@ class Artifacts(unittest.TestCase):
             optimizer_initialization=original,region_word_initialization=region,dataset_ids_sha256='dataset',split_indices_sha256=digest(indices))))
         (d/'launch_manifest.json').write_text(json.dumps(dict(version=study.VERSION,variant=variant,dataset=dataset,
             source={'sha256':training.SOURCE_SHA},config_sha256=file_digest(d/'launch_config.yaml'))))
-        records=[]
-        for ep in (1,10,30,60):
-            for batch in (1,2):
-                records.append(dict(version='same_forward_v1',epoch=ep,batch=batch,model_mode='train',groups={
-                    name:dict(status='ok',quality_norm=1.,align_norm=0. if name=='resnet_local' else 1.,
-                        cosine=None if name=='resnet_local' else 0.,shared_tensors=0,align_only_tensors=0)
-                    for name in ('clip_visual','resnet_local','global_projection')}))
-        (d/'task_gradient_probe.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in records))
+        # The real fixed-temperature-derived protocol does NOT enable task
+        # gradient probes. Never fabricate this file in default fixtures.
+        self.assertFalse(c['train'].get('task_gradient_probe'))
         def diag(prefix):return {prefix+'evidence_'+k:v for k,v in dict(temperature=.1,spatial_entropy=.8,spatial_max=.1,prompt_truncated=0.,s_align_MAE=.1,s_align_global_MAE=.1,s_align_patch_MAE=.1,token_match_mean=.2,token_match_min=-.1).items()}
         rows=[dict(event='optimizer_initialization',epoch=0,metrics_json=json.dumps({'groups':groups}))]
         for ep in range(1,61):
@@ -111,13 +107,42 @@ class Artifacts(unittest.TestCase):
         with path.open('w',newline='') as f:w=csv.DictWriter(f,fieldnames=['event','epoch','metrics_json']);w.writeheader();w.writerows(rows)
 
     def test_all_four_completed_verified_and_pack_excludes_weights(self):
+        before={}
         for ds in study.DATASETS:
-            for v in study.VARIANTS:self.artifact(v,ds);study.verify(v,ds,self.pairs)
+            for v in study.VARIANTS:
+                d,t=self.artifact(v,ds);study.verify(v,ds,self.pairs)
+                self.assertFalse((d/'task_gradient_probe.jsonl').exists())
+                before[d]={p.name:p.read_bytes() for p in d.iterdir() if p.is_file()}
         path=self.root/'results.tar.gz';study.pack(study.VARIANTS,study.DATASETS,self.pairs,path)
         with tarfile.open(path) as tar:
             names=tar.getnames();self.assertEqual(sum(x.endswith('.csv') for x in names),6)
             self.assertTrue(any(x.endswith('semantic_training_pairs.json') for x in names));self.assertFalse(any(x.endswith(('.pth','.pt','.bin')) for x in names))
+            audit=json.loads(tar.extractfile('task_gradient_audit.json').read())
+            self.assertEqual(len(audit['runs']),4)
+            self.assertTrue(all(x['status']=='not_enabled' and not x['enabled'] and not x['gradient_conflict_assessable'] for x in audit['runs'].values()))
+            self.assertTrue(all(x['raw_file'] is None and 'observations' not in x for x in audit['runs'].values()))
+        for d,old in before.items():self.assertEqual({p.name:p.read_bytes() for p in d.iterdir() if p.is_file()},old)
         with self.assertRaises(FileExistsError):study.pack(study.VARIANTS,study.DATASETS,self.pairs,path)
+
+    def test_declared_missing_artifact_is_still_an_integrity_error(self):
+        d,t=self.artifact('stats','agiqa3k')
+        manifest=json.loads((d/'completion_manifest.json').read_text())
+        manifest['files_sha256']['task_gradient_probe.jsonl']='claimed-sha'
+        (d/'completion_manifest.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError,'Completed artifact missing'):study.verify('stats','agiqa3k',self.pairs)
+
+    def test_continue_skips_completed_3k_without_probe_and_plans_only_pending_2023(self):
+        d,t=self.artifact('stats','agiqa3k');before=t.read_bytes()
+        split=json.loads((d/'data_split_manifest.json').read_text())
+        ctl={'metadata':{'data_split':{'dataset_ids_sha256':split['dataset_ids_sha256'],'split_indices_sha256':split['split_indices_sha256']}}}
+        with patch.object(study.protocol,'source',return_value={'sha256':training.SOURCE_SHA}),patch.object(study,'control',return_value=ctl),patch.object(study,'loaders_and_split',return_value=(None,split)),patch('subprocess.Popen',side_effect=AssertionError('no retraining')),patch('torch.cuda.is_available',side_effect=AssertionError('preflight is read-only')):
+            stream=io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                study.run(('stats',),study.DATASETS,self.pairs,None,continue_completed=True,preflight_only=True)
+        self.assertIn('Verified complete; skip: stats agiqa3k',stream.getvalue())
+        self.assertIn("[('stats', 'aigciqa2023')]",stream.getvalue())
+        self.assertEqual(t.read_bytes(),before)
+        self.assertFalse(study.paths('stats','aigciqa2023')[0].exists())
 
     def test_resealed_objective_optimizer_and_snapshot_tampering_are_rejected(self):
         d,t=self.artifact('stats','agiqa3k');original=(d/'run_metadata.json').read_bytes()
