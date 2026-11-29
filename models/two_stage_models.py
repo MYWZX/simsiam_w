@@ -1196,6 +1196,15 @@ class CrossModalIQAFullModel(nn.Module):
                     or self.backbone.global_encoder.output_dim != self.backbone.text_encoder.output_dim):
                 raise ValueError('Native reference requires matched CLIP encoder embedding widths')
 
+        from utils.semantic_training import validate_configuration
+        validate_configuration(cfg)
+        self.align_match_residual = None
+        if mcfg.get('align_match_residual'):
+            from models.match_statistics_residual import MatchStatisticsResidual
+            # Preserve every existing initialization and subsequent RNG draw.
+            with torch.random.fork_rng(devices=[]):
+                self.align_match_residual = MatchStatisticsResidual()
+
     def _freeze_quality_adapter_bn_running_stats(self):
         # eval() changes BatchNorm's source of statistics, not requires_grad.
         # Keep affine parameters and other Adapter layers (including Dropout)
@@ -1626,7 +1635,15 @@ class CrossModalIQAFullModel(nn.Module):
                     evidence_diagnostics.update(spatial_diagnostics(attn))
             evidence = torch.sum(attn.unsqueeze(-1) * patch_tokens_for_align, dim=1)
             pair_p = torch.cat([evidence, text_align, torch.abs(evidence - text_align)], dim=-1)
-        s_patch = torch.sigmoid(self.align_patch_head(pair_p).squeeze(-1))
+        patch_logit = self.align_patch_head(pair_p).squeeze(-1)
+        if self.align_match_residual is not None:
+            from models.match_statistics_residual import STATISTICS
+            delta, statistics = self.align_match_residual(match, mask, evidence, local_text)
+            patch_logit = patch_logit + delta
+            evidence_diagnostics['match_residual_logit'] = delta
+            for i, name in enumerate(STATISTICS):
+                evidence_diagnostics['match_stat_' + name] = statistics[:, i]
+        s_patch = torch.sigmoid(patch_logit)
 
         gate_in = torch.cat([z_align, text_align, s_global.unsqueeze(-1), s_patch.unsqueeze(-1)], dim=-1)
         if self.align_output_mode == "learned":
@@ -1695,6 +1712,26 @@ class CrossModalIQAFullModel(nn.Module):
         gate_delta = self.fusion_gate(gate_input).squeeze(-1)
         gate_logit = self.fusion_logit + gate_delta
         return torch.sigmoid(gate_logit), gate_delta
+
+    def alignment_from_cached_image(self, cached, indices, prompts):
+        """Extra reviewed-pair supervision only; no visual/Quality forward.
+
+        Callers control eval/dropout/BN state, but keep autograd enabled. Cached
+        tensors retain the ordinary training forward's visual gradient paths.
+        """
+        if self.align_region_word is None or self.align_global_feature != 'g':
+            raise ValueError('Reviewed semantic pairs require the existing region-token/g route')
+        f_sem = cached['f_sem'].index_select(0, indices)
+        patches = cached['clip_patch_tokens'].index_select(0, indices)
+        text_features = self.backbone.encode_text(prompts, f_sem.device)
+        text_fused = self.text_to_fused(text_features)
+        text_tokens, ids = self.backbone.text_encoder.encode_token_features(prompts, f_sem.device)
+        from models.alignment_evidence import truncation_flags
+        if bool(truncation_flags(self.backbone.text_encoder, prompts, f_sem.device).any()):
+            raise ValueError('Reviewed training pair Prompt would be truncated')
+        global_features = self.backbone.fusion.semantic_proj(f_sem)
+        return self._align_from_global_and_patch(global_features, None, text_fused,
+            text_tokens=text_tokens, text_token_ids=ids, clip_patch_tokens=patches)
 
     def forward_single(
         self,

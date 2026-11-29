@@ -463,7 +463,7 @@ def build_optimizer(cfg: Dict, model: nn.Module):
         "quality_adapter_head", "quality_adapter_gate_logit",
     )
     align_prefixes = (
-        "align_region_word", "align_evidence",
+        "align_region_word", "align_evidence", "align_match_residual",
         "text_to_fused", "align_global_head", "align_patch_img_proj",
         "align_patch_txt_proj", "align_patch_head", "align_gate",
         "align_global_adapter", "align_patch_adapter", "align_text_adapter",
@@ -1417,6 +1417,12 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
         + dynamic_gate_weight * l_dynamic_align_gate
         + 0.5 * fusion_gate_weight * l_fusion_gate
     )
+    semantic_pair = None
+    if tcfg.get('semantic_pair_rank'):
+        from utils.semantic_training import pair_ranking_loss
+        semantic_pair, semantic_count = pair_ranking_loss(base_model, out, batch, cfg, epoch)
+        weighted_semantic_pair = float(tcfg['semantic_pair_rank']['weight']) * semantic_pair
+        loss_align_task = loss_align_task + weighted_semantic_pair
     loss = loss_quality_task + loss_align_task
     losses = {
         "loss": loss,
@@ -1467,10 +1473,15 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
         "quality_adapter_gate": out["quality_adapter_gate"].detach(),
         "align_gate": out["align_gate"].detach().mean(),
     }
+    if semantic_pair is not None:
+        losses.update(semantic_pair_rank=semantic_pair.detach(), weighted_semantic_pair_rank=weighted_semantic_pair.detach(),
+                      semantic_pair_coverage=out['s_align'].new_tensor(semantic_count / image.size(0)))
     return out, losses
 
 
 def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch, prompt_bank=None, optimizer_step_callback=None):
+    if cfg['train'].get('semantic_pair_rank'):
+        _unwrap_model(model)._semantic_pair_bank.assert_unchanged()
     model.train()
     enforce_progressive_frozen_eval(model, cfg, epoch)
     from utils.fair_40plus20 import enforce_local_eval
@@ -1489,6 +1500,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch, prompt
         "fusion_gate_loss", "fusion_gate_target", "fusion_gate_pred", "fusion_gate_oracle",
         "fusion_w_img", "fusion_w_img_std", "quality_adapter_gate", "align_gate",
     ]
+    if cfg['train'].get('semantic_pair_rank'):
+        keys += ['semantic_pair_rank', 'weighted_semantic_pair_rank', 'semantic_pair_coverage']
     meters = {k: AverageMeter() for k in keys}
     pcfg = cfg.get("train", {}).get("pcgrad", {})
     pcgrad_enabled = bool(pcfg.get("enabled", False))
@@ -2095,6 +2108,11 @@ def main():
         cfg.setdefault("train", {})["refit_plan"] = str(args.refit_plan)
     from utils.protected_local import validate_snapshot_config
     compare_selection = configure_selection_comparison(cfg, args)
+    from utils.semantic_training import validate_configuration, read_pairs
+    validate_configuration(cfg)
+    if cfg['train'].get('semantic_pair_rank'):
+        options=cfg['train']['semantic_pair_rank']
+        read_pairs(options['pairs_file'], options['pairs_sha256'])
     validate_snapshot_config(cfg)
     from utils.semantic_snapshot import enabled as semantic_export_enabled
     semantic_export=semantic_export_enabled(cfg)
@@ -2133,7 +2151,8 @@ def main():
         raise FileNotFoundError(f"Pretrained checkpoint not found: {pretrain_path}")
 
     metadata_enabled = bool(compare_selection or cfg["train"].get("record_run_metadata", False)
-                            or cfg["train"].get("save_selected_downstream") or semantic_export or refit_plan)
+                            or cfg["train"].get("save_selected_downstream") or semantic_export or refit_plan
+                            or cfg['train'].get('semantic_pair_rank') or cfg['model'].get('align_match_residual'))
     fingerprint = checkpoint_fingerprint(pretrain_path) if metadata_enabled else None
     metadata = None
     if metadata_enabled:
@@ -2169,6 +2188,21 @@ def main():
 
     from utils.qa_residual_tuning import apply_post_load_qa_alpha
     qa_alpha_record = apply_post_load_qa_alpha(model, cfg, pretrain_path)
+    from utils.semantic_training import residual_initialization, ReviewedTrainPairs, SOURCE_SHA
+    residual_record=residual_initialization(model)
+    if residual_record:
+        record={'version':'match_statistics_residual_v1','parameters':residual_record,'initial_logit_delta':0.0}
+        logger.log(event='match_residual_initialization',epoch=0,metrics=record)
+        if metadata is not None:metadata['match_residual_initialization']=record
+    if cfg['train'].get('semantic_pair_rank'):
+        if fingerprint is None or fingerprint['sha256']!=SOURCE_SHA:
+            raise ValueError('Reviewed training requires the pinned original pretraining source')
+        bank=ReviewedTrainPairs(cfg,(train_loader,val_loader,test_loader))
+        model._semantic_pair_bank=bank
+        from pathlib import Path
+        with (Path(outdir)/'semantic_training_pairs.json').open('xb') as stream:stream.write(bank.raw)
+        logger.log(event='semantic_training_pairs',epoch=0,metrics=bank.record)
+        if metadata is not None:metadata['semantic_training_pairs']=bank.record
     if qa_alpha_record is not None:
         logger.log(event="post_load_qa_alpha", epoch=0, metrics=qa_alpha_record)
         if metadata is not None:
@@ -2389,6 +2423,8 @@ def main():
             break
 
     from utils.fair_40plus20 import finalize as finalize_fair_40plus20
+    if cfg['train'].get('semantic_pair_rank'):
+        _unwrap_model(model)._semantic_pair_bank.assert_unchanged(images=True)
     finalize_fair_40plus20(_unwrap_model(model),optimizer,scheduler,cfg)
     if comparison is not None:
         def evaluate_policy():

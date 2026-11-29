@@ -1,0 +1,83 @@
+# 两组独立语义修复对照
+
+版本：`projection_only_v1_v2_align_semantic_repair_v1`。只做3K、2023下游，不新增预训练、不跑1K、不覆盖历史结果。
+
+两组均以已诊断的 **CLIP区域—BPE分支、固定温度0.1、mean coverage** 为结构对照，从原最好基线预训练`fa702194827ea2023375cef8dfec6014e9dd91fd80207a00ecebbb7ae6e34686`重新开始下游。不会从semantic_capture下游检查点继续训练。既有NSS六维legacy、QA/QL、五个上下文词元、PI/PT等配置不变；`shared_projection_mult=1`、PI/PT初始1e-4、全局投影沿原fusion组初始1e-5，seed/split_seed均42。
+
+每组每数据集60轮，同一轨迹保留Quality SROCC最大及质量/一致性算术均值最大两套选模记录，主结果仍为Quality选模；train/val/test保持独立。完整保存两套所选下游推理快照及其SHA，打包不含权重。采用现有`run_logs/semantic_capture_plan_v1/models.json`里的确切region_tau01模型作已完成结构对照，核验来源、真实划分、初始化和参数组；这些新结果不冒充历史最好基线。
+
+## stats：只改局部评分接口
+
+对所有实际有效BPE的真实检索匹配量统计：均值、归一化log-sum-exp soft-min（温度0.1）、最小值、最大值、方差，以及实际汇总视觉/文本向量余弦。不是只处理人工标出的改动词，推理不需要focus/标签/候选文件。
+
+这里的六个量是图文匹配统计，不是NSS描述子`n`；NSS原六维及其注入、加权路径不变。
+
+原局部MLP保持，局部logit改为`old_logit + 0.5*tanh(MLP(statistics))`。新增MLP为6→16→1，仅129参数；最后一层权重和偏置为零，初始贡献严格为零。初始化隔离CPU RNG，不改变其他层初值及后续随机数。新增参数进入现有align组，初始LR仍1e-4。这里固定新设计常数，不附带超参数扫描。
+
+stats不启用新排序损失。质量前向不接收残差信号，相同权重下质量输出相同；训练中共享编码器的梯度可能改变最终质量，不能承诺训练质量不变或历史成绩逐位复现。完整预训练表示迁移仍按原逻辑执行，新残差参数被单独报告，不冒充来自旧检查点。
+
+## rank：只增加已复核训练配对监督
+
+rank没有新增评分网络或统计残差，原区域模型结构不变。使用同一图像的两个描述，以人工/模型辅助**看图复核**后的“原描述相对更符合”作为排序关系。自动词法替换只生成candidate，不产生负标签；原描述不必全对，但该相对关系必须可信。等价、待确认、排除项不作为排序监督。
+
+新增固定损失：`0.02 * 0.5 * (mean relu(0.02-A_pos+A_neg) + mean relu(0.02-L_pos+L_neg))`，分别约束最终一致性A及局部一致性L。只加入alignment任务损失，原回归、MOS排序/Soft-SROCC等系数保持。不是负Prompt MOS=0回归。
+
+每批匹配实际图像路径和原Prompt；同图多个已确认案例按case_id排序、按epoch确定性轮换，每张图每批最多一个。沿用原训练采样，不新增采样器、视图或优化器步。复用主前向同一增强图像的CLIP全局及patch特征，额外只计算正/负描述的一致性路径；临时关闭这次额外计算的Dropout及BN更新，保留autograd并精确恢复各子模块模式。不会再次运行CLIP/ResNet视觉或质量分支，不额外消耗随机数。
+
+60轮/优化器步相同，rank有额外文本及一致性计算，**不是同FLOPs比较**。新loss仍可通过共享视觉特征影响共享编码器，不能保证训练后质量不变。模型辅助复核需如实记录来源，不等同独立人工金标准。
+
+## 训练配对：候选→看图复核→封存
+
+```bash
+git pull --ff-only origin work
+bash scripts/run_align_semantic_repair.sh check-configs
+
+# 只读取各自train划分；默认取随机划分原顺序前128张，不读取val/test图像做标签。
+bash scripts/run_align_semantic_repair.sh prepare-pairs --limit 128
+
+# 生成两个小型独立初审包，可下载上传协助看图。图片是320px JPEG预览。
+bash scripts/run_align_semantic_repair.sh pack-pairs --dataset agiqa3k \
+  --output semantic_train_pairs_3k_review_v1.tar.gz
+bash scripts/run_align_semantic_repair.sh pack-pairs --dataset aigciqa2023 \
+  --output semantic_train_pairs_2023_review_v1.tar.gz
+```
+
+查看`run_logs/semantic_train_pairs_v1/<dataset>/review.html`，在同目录`pairs.json`编辑`review_status`、`reviewer`、`review_note`及真实的`review_provenance`。只确认清楚的相对关系，细节不清、数量原本错误、颜色不确定、替换引入语法混淆等应保留candidate或rejected。小样本只能作探索，建议复核足够多且有类别覆盖的训练配对，不根据验证结果挑负例。
+
+封存不会补造标签：没有`confirmed_original_better`就拒绝。所有条目都必须属于实际train索引、图像身份及原Prompt一致，并匹配真实split摘要与图像SHA；val/test旧诊断文件即使有confirmed标签也被拒绝。
+
+```bash
+# 两个数据集均完成复核后
+bash scripts/run_align_semantic_repair.sh seal-pairs
+```
+
+产生`reviewed_pairs.json`与`review_manifest.json`，配置自动绑定SHA。封存不覆盖；要另做一套标签用独立`--pairs-root`，并在后续所有命令中一致传入。训练会保存实际使用的封存JSON副本、元数据和覆盖率，并核对标签/图像未变。仅知道seed、声称已review或将split改成train不够，必须与真实成员及原图对应。
+
+## 两张卡分别运行
+
+stats不需要等待配对复核，可先启动。rank必须等封存完成。后台脚本先完成全部所选数据集的来源/划分/输出/标签核查，失败不启动；成功后脱离VSCode终端运行，每组依次跑3K→2023。
+
+```bash
+# GPU0：两次stats下游，无新loss
+CUDA_VISIBLE_DEVICES=0 bash scripts/launch_align_semantic_repair_background.sh stats
+
+# GPU1：仅在训练配对封存完成后，两次rank下游
+CUDA_VISIBLE_DEVICES=1 bash scripts/launch_align_semantic_repair_background.sh rank
+```
+
+默认使用服务器`/home/sll/anaconda3/envs/WZX-AI/bin/python`，可通过`ABLATION_PYTHON`明确替换。纯计划检查不需要GPU或权重。真实运行需要CUDA，云CPU会拒绝启动训练。
+
+```bash
+# 状态及完成核验，不启动训练
+bash scripts/run_align_semantic_repair.sh status
+
+# 仅重试队列调度：跳过已核验完成项，拒绝覆盖/恢复不完整项
+bash scripts/run_align_semantic_repair.sh run --variant stats --continue
+
+# 全部四个下游完成后，打包CSV、配置、日志、来源、初始化、实际划分、标签及所选权重SHA；没有pth/pt/bin
+bash scripts/run_align_semantic_repair.sh pack
+```
+
+可用`--variant stats`或`--variant rank`分别核验/打包；`--dataset agiqa3k`/`aigciqa2023`限制单个数据集。输出新run_id与新目录，不删除失败目录或旧实验。梯度探针不可用记录单独报告，不把其nonfinite状态当作训练失败，也不据此声称梯度冲突；损失、完成状态、来源和预算会独立检查。
+
+新结果需同时报告质量和一致性SROCC/PLCC、两套选模及训练配对覆盖率，再决定是否替代旧基线。当前12个验证诊断案例不进入训练，不用来直接拟合新评分头。
