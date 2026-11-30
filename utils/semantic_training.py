@@ -1,4 +1,4 @@
-"""Two independent, default-off downstream semantic repair experiments.
+"""Versioned, default-off downstream semantic supervision.
 
 Reviewed ranking pairs are TRAIN members, never the validation diagnostic set.
 Lexical replacements only propose candidates; a review is required to use them.
@@ -14,6 +14,7 @@ from torch.nn import functional as F
 
 PAIR_FORMAT = 'semantic_training_pairs_v1'
 RANK_VERSION = 'reviewed_train_rank_v1'
+LOCAL_RANK_VERSION = 'reviewed_train_local_rank_v1'
 SOURCE_SHA = 'fa702194827ea2023375cef8dfec6014e9dd91fd80207a00ecebbb7ae6e34686'
 
 
@@ -47,11 +48,13 @@ def validate_configuration(cfg):
         raise ValueError('Unknown matching-statistics residual configuration')
     if rank:
         if (set(rank) != {'version', 'pairs_file', 'pairs_sha256', 'weight', 'margin'}
-                or rank['version'] != RANK_VERSION or not isinstance(rank['pairs_file'], str)
+                or rank['version'] not in (RANK_VERSION, LOCAL_RANK_VERSION) or not isinstance(rank['pairs_file'], str)
                 or not isinstance(rank['pairs_sha256'], str) or len(rank['pairs_sha256']) != 64
                 or any(c not in '0123456789abcdef' for c in rank['pairs_sha256'])
                 or not all(math.isfinite(rank[k]) and 0 < rank[k] <= .1 for k in ('weight', 'margin'))):
             raise ValueError('Reviewed rank requires version, sealed pairs/hash, weight/margin in (0,.1]')
+        if rank['version'] == LOCAL_RANK_VERSION and (rank['weight'] != .01 or rank['margin'] != .02):
+            raise ValueError('Local-only rank fixes the original local coefficient .01 and margin .02')
         d = cfg.get('dataset', {})
         if (d.get('train_augmentation_mode') != 'quality_safe' or d.get('quality_safe_flip_prob') != 0
                 or d.get('mirror_augmentation', {}).get('enabled')
@@ -131,13 +134,16 @@ class ReviewedTrainPairs:
             path = str(Path(c['image_path']).resolve())
             self.by_key.setdefault((path, c['original_prompt']), []).append(c)
             self.images[path] = c['image_sha256']
-        self.record = dict(version=RANK_VERSION, pairs_sha256=sha, source_checkpoint_sha256=SOURCE_SHA,
+        self.record = dict(version=self.options['version'], pairs_sha256=sha, source_checkpoint_sha256=SOURCE_SHA,
             split='train', dataset=document['dataset'], confirmed_pairs=len(cases),
             unique_images=len(self.images), candidate_pairs=sum(c['review_status']=='candidate' for c in document['cases']),
             dataset_ids_sha256=split['dataset_ids_sha256'], split_indices_sha256=document['split_indices_sha256'],
             review_provenance=document.get('review_provenance'),
             scheduling='one reviewed pair per matching batch image; sorted case_id, rotate by epoch; no new sampler/RNG',
             auxiliary_forward='reuse same augmented visual tensors; alignment-only deterministic eval-mode with autograd; no BN updates')
+        if self.options['version'] == LOCAL_RANK_VERSION:
+            self.record['objective'] = dict(outputs=['s_align_patch'], local_coefficient=.01,
+                                            final_coefficient=0., margin=.02)
 
     def assert_unchanged(self, images=False):
         from utils.refit_protocol import file_digest
@@ -186,13 +192,19 @@ def pair_ranking_loss(model, out, batch, cfg, epoch):
     with deterministic_alignment(model):
         predictions = model.alignment_from_cached_image(out, indices, prompts)
     n = len(pairs)
-    # Both outputs are supervised: prevents a final gate from bypassing a
-    # correct local signal. One fixed term, no new score network in this arm.
+    # Legacy: .02 * .5 * (final + local) = .01 final + .01 local.
+    # New explicit version: .01 * local, deleting only the final term.
+    # Keep the same cached-image forward, masks, BN/dropout modes and RNG.
+    options = cfg['train']['semantic_pair_rank']
+    version = options['version']
+    if version not in (RANK_VERSION, LOCAL_RANK_VERSION):
+        raise ValueError('Unknown semantic ranking objective version')
+    keys = ('s_align_patch',) if version == LOCAL_RANK_VERSION else ('s_align', 's_align_patch')
     terms = []
-    for key in ('s_align', 's_align_patch'):
+    for key in keys:
         positive, negative = predictions[key][:n], predictions[key][n:]
         terms.append(F.relu(float(cfg['train']['semantic_pair_rank']['margin']) - positive + negative).mean())
-    return .5 * (terms[0] + terms[1]), n
+    return (terms[0] if version == LOCAL_RANK_VERSION else .5 * (terms[0] + terms[1])), n
 
 
 def residual_initialization(model):

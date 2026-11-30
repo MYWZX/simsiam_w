@@ -31,6 +31,7 @@ DATASETS = ('agiqa3k', 'aigciqa2023')
 VARIANTS = ('stats', 'rank')
 DEFAULT_PAIRS = Path('run_logs/semantic_train_pairs_v1')
 DEFAULT_MODELS = Path('run_logs/semantic_capture_plan_v1/models.json')
+PROTOCOL_DOC = 'docs/align_semantic_repair.md'
 
 
 def write_json(path, value):
@@ -209,7 +210,7 @@ def verify(variant,dataset,pairs_root=DEFAULT_PAIRS):
             ('srocc_align',t['lambda_srocc_align']),('pert',t['lambda_pert'])))
         if variant=='rank':
             raw=metrics[p+'semantic_pair_rank'];weighted=metrics[p+'weighted_semantic_pair_rank']
-            if not math.isclose(weighted,.02*raw,rel_tol=1e-3,abs_tol=1e-7):raise ValueError('Ranking weight mismatch')
+            if not math.isclose(weighted,t['semantic_pair_rank']['weight']*raw,rel_tol=1e-3,abs_tol=1e-7):raise ValueError('Ranking weight mismatch')
             expected_loss+=weighted
             coverage=metrics[p+'semantic_pair_coverage']
             if not math.isfinite(coverage) or not 0<=coverage<=1:raise ValueError('Invalid reviewed TRAIN coverage')
@@ -296,7 +297,7 @@ def run(variants,datasets,pairs_root,models_file,continue_completed=False,dry_ru
         verify(variant,ds,pairs_root)
 
 
-def pack(variants,datasets,pairs_root,destination):
+def pack(variants,datasets,pairs_root,destination,extra_records=None):
     files=set();probe_reports={}
     for v in variants:
         for ds in datasets:
@@ -308,7 +309,7 @@ def pack(variants,datasets,pairs_root,destination):
             files.add(ct)
             cd=ROOT/'outputs'/control_record['run_id']
             files.update(cd/name for name in ('config_snapshot.yaml','run_metadata.json','semantic_quality.json') if (cd/name).is_file())
-    files.update([ROOT/'docs/align_semantic_repair.md',ROOT/'docs/current_tuning_reference.json'])
+    files.update([ROOT/PROTOCOL_DOC,ROOT/'docs/current_tuning_reference.json'])
     with Path(destination).open('xb') as stream,tarfile.open(fileobj=stream,mode='w:gz') as tar:
         for p in sorted(files):
             if p.is_symlink():raise ValueError('Refuse symlinked result artifacts')
@@ -318,6 +319,11 @@ def pack(variants,datasets,pairs_root,destination):
                  'not_enabled is not a zero gradient or evidence of no conflict; no records were fabricated.'),
             ensure_ascii=False,indent=2,allow_nan=False).encode()
         entry=tarfile.TarInfo('task_gradient_audit.json');entry.size=len(data);tar.addfile(entry,io.BytesIO(data))
+        for name,record in (extra_records or {}).items():
+            if Path(name).name != name or not name.endswith('.json') or name == 'task_gradient_audit.json':
+                raise ValueError('Extra protocol records must be unique root JSON files')
+            data=json.dumps(record,ensure_ascii=False,indent=2,allow_nan=False).encode()
+            entry=tarfile.TarInfo(name);entry.size=len(data);tar.addfile(entry,io.BytesIO(data))
     print(destination)
 
 
