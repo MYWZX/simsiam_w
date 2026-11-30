@@ -165,9 +165,9 @@ def run(queue,datasets,pairs_root,models,continue_completed=False,dry_run=False,
             r.run((r.internal,),(ds,),pairs_root,models,continue_completed)
 
 
-def pack(datasets,pairs_root,models,destination):
+def pack(datasets,pairs_root,models,destination,arms=ARMS):
     files=set();controls={}
-    for arm in ARMS:
+    for arm in arms:
         r=make_runner(arm,pairs_root,models)
         for ds in datasets:
             d,t=r.verify(r.internal,ds,pairs_root);files.add(t)
@@ -175,17 +175,19 @@ def pack(datasets,pairs_root,models,destination):
             ctl=r.control(ds,models);ct=Path(ctl['table']);cd=Path(ctl['spec']['run_dir']);files.add(ct)
             files.update(cd/n for n in ('config_snapshot.yaml','run_metadata.json','semantic_quality.json','semantic_joint.json') if (cd/n).is_file())
             controls[arm+'/'+ds]=dict(run_id=ctl['spec']['run_id'],csv_sha256=r.file_digest(ct),selected_quality_sha256=ctl['sha256'])
-    w=warmup.make_runner();w.verify('warmup','richhf');d,t=w.paths('warmup','richhf');files.add(t)
-    files.update(p for p in d.iterdir() if p.is_file() and p.suffix in ('.json','.yaml','.log'))
+    if 'warm' in arms:
+        w=warmup.make_runner();w.verify('warmup','richhf');d,t=w.paths('warmup','richhf');files.add(t)
+        files.update(p for p in d.iterdir() if p.is_file() and p.suffix in ('.json','.yaml','.log'))
     files.update([ROOT/'docs/align_gradient_scope.md',ROOT/'docs/current_tuning_reference.json'])
-    proof=dict(version=VERSION,source_sha256=training.SOURCE_SHA,arms=list(ARMS),controls=controls,
+    proof=dict(version=VERSION,source_sha256=training.SOURCE_SHA,arms=list(arms),controls=controls,
         auxiliary_objective='.01*local pair hinge, margin .02 for head/local arms only',
         head_prefixes=list(training.ROUTING_PREFIXES['head']),local_prefixes=list(training.ROUTING_PREFIXES['local']),
         main_mos_routing='baseline all-task training unchanged',downstream_epochs_each=60,datasets=list(datasets),
-        additional_richhf_warmup_epochs=20,warm_downstream_pair_rank=False,
+        additional_richhf_warmup_epochs=20 if 'warm' in arms else 0,warm_downstream_pair_rank=False,
         task_gradient_probe_enabled=False,
         warm_transfer='only region-word projections; RichHF score head explicitly discarded',
-        note='Warm has additional pretraining cost; no equal-total-budget claim. No new human labels or independent test-set inference.')
+        note=('Warm has additional pretraining cost; no equal-total-budget claim. ' if 'warm' in arms else 'Matched original pretraining and 60-epoch downstream budget. ')
+             +'No new human labels or independent test-set inference.')
     if any(p.is_symlink() for p in files):raise ValueError('Symlinked result artifact refused')
     with Path(destination).open('xb') as stream,tarfile.open(fileobj=stream,mode='w:gz') as tar:
         for p in sorted(files):tar.add(p,arcname=str(p.relative_to(ROOT)),recursive=False)
@@ -203,9 +205,12 @@ def main():
     a=p.parse_args();os.chdir(ROOT);datasets=('agiqa3k','aigciqa2023') if a.dataset is None else (a.dataset,)
     if a.output and a.action!='pack':p.error('--output only applies to pack')
     if a.dry_run and a.action in ('status','pack'):p.error('--dry-run only applies to configuration/preflight/run plans')
-    if a.action=='pack':pack(datasets,a.pairs_root,a.models,a.output or ROOT/(VERSION+'_results.tar.gz'));return
+    if a.action=='pack':
+        arms=('head','local') if a.queue=='direct' else ('warm',) if a.queue=='warm-chain' else ARMS
+        suffix='' if a.queue=='all' else '_'+a.queue
+        pack(datasets,a.pairs_root,a.models,a.output or ROOT/(VERSION+suffix+'_results.tar.gz'),arms);return
     if a.action=='status':
-        for arm,ds in stages('all',datasets):
+        for arm,ds in stages(a.queue,datasets):
             r=warmup.make_runner() if arm=='warmup' else make_runner(arm,a.pairs_root,a.models)
             internal='warmup' if arm=='warmup' else r.internal;d,t=r.paths(internal,ds)
             if not d.exists() and not t.exists():print(arm,ds,'pending');continue

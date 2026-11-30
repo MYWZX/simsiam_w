@@ -73,6 +73,15 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/launch_align_gradient_scope_background.sh al
 顺序：RichHF局部热身20轮 → head两数据集 → local两数据集 → warm两数据集。
 同一队列只同时运行一个trainer，子进程继承GPU0设置，后台日志路径自动打印。
 若本轮只做同预算主对照，将all换为direct，运行4次下游，不启动局部预训练。
+该选择对应的状态/打包命令为：
+
+```bash
+bash scripts/run_align_gradient_scope.sh status --queue direct
+bash scripts/run_align_gradient_scope.sh pack --queue direct
+```
+
+只要求head/local四项完成，输出`projection_only_v1_v2_align_gradient_scope_v1_direct_results.tar.gz`，
+不依赖或包含热身，协议记录额外预训练轮数为0。默认status/pack仍对应all的7项。
 已有进程不能靠更改CUDA_VISIBLE_DEVICES迁移；若此前两卡队列已启动，先核查并停妥原队列，避免重复启动。
 
 ## 两卡入口仍保留，当前请求不使用

@@ -257,6 +257,15 @@ class Protocol(unittest.TestCase):
                 proof=json.loads(tar.extractfile('gradient_scope_protocol.json').read())
                 self.assertEqual(proof['additional_richhf_warmup_epochs'],20)
                 self.assertEqual(proof['downstream_epochs_each'],60)
+            direct_out=root/'direct.tar.gz'
+            with patch.object(study,'ROOT',root),patch.object(study,'make_runner',side_effect=lambda arm,*args:factories[arm]), \
+                    patch.object(warmup,'make_runner',side_effect=AssertionError('fair direct pack must not require warmup')),contextlib.redirect_stdout(io.StringIO()):
+                study.pack(tuple(controls),Path('unused'),None,direct_out,arms=('head','local'))
+            with tarfile.open(direct_out) as tar:
+                proof=json.loads(tar.extractfile('gradient_scope_protocol.json').read())
+                self.assertEqual(proof['additional_richhf_warmup_epochs'],0)
+                self.assertEqual(proof['arms'],['head','local'])
+                self.assertEqual(sum(x.endswith('.csv') for x in tar.getnames()),6)
             factories['head'].verify=lambda *a:(_ for _ in ()).throw(ValueError('incomplete'))
             with patch.object(study,'ROOT',root),patch.object(study,'make_runner',side_effect=lambda arm,*args:factories[arm]):
                 with self.assertRaises(ValueError):study.pack(tuple(controls),Path('unused'),None,root/'bad.tar.gz')
