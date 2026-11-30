@@ -1,5 +1,7 @@
 # 两组独立语义修复对照
 
+已完成rank模型的TRAIN/VAL只读拟合与迁移检查见[排序诊断说明](semantic_rank_fit.md)。
+
 版本：`projection_only_v1_v2_align_semantic_repair_v1`。只做3K、2023下游，不新增预训练、不跑1K、不覆盖历史结果。
 
 两组均以已诊断的 **CLIP区域—BPE分支、固定温度0.1、mean coverage** 为结构对照，从原最好基线预训练`fa702194827ea2023375cef8dfec6014e9dd91fd80207a00ecebbb7ae6e34686`重新开始下游。不会从semantic_capture下游检查点继续训练。既有NSS六维legacy、QA/QL、五个上下文词元、PI/PT等配置不变；`shared_projection_mult=1`、PI/PT初始1e-4、全局投影沿原fusion组初始1e-5，seed/split_seed均42。
