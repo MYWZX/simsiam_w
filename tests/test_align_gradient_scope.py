@@ -120,6 +120,7 @@ class WarmTransfer(unittest.TestCase):
     def test_completed_warmup_payload_requires_exact_cfg_sha_and_step_budget(self):
         import test_protected_local as fixtures
         r=warmup.make_runner()
+        r.text_cache=lambda cfg:dict(model='synthetic',sha256='c'*64,path='synthetic-cache')
         with patch.object(fixtures,'protocol',r):
             helper=fixtures.PipelineTests();helper.setUp();self.addCleanup(helper.doCleanups)
             files=r.local_files

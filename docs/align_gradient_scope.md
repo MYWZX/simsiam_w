@@ -37,6 +37,7 @@ cosine匹配、空间温度0.1、mean coverage、同一lexical_mask、5个继承
 
 保持RichHF原始官方train/val/test成员分离。20轮最大val局部Alignment SROCC选模，不训练val，不评估test。
 记录真实批数、成功更新、AMP跳过、标签CSV指纹、冻结前后参数/缓冲区摘要；缺失或非有限时拒绝完成。
+原始CLIP文本缓存的实际文件SHA也绑定到热身来源，在训练前后及迁移时再次核对，不能悄悄改用另一缓存来源。
 
 下游仍从同一原预训练FA权重全新开始，然后**只显式覆盖两个新投影**。
 RichHF评分头及任何其他参数不迁移；下游原评分头保留相同seed42初始化。

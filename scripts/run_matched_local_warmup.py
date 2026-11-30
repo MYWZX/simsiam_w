@@ -28,6 +28,12 @@ def make_runner():
     spec=importlib.util.spec_from_file_location('_matched_local_warmup',ROOT/'scripts/run_protected_local.py')
     r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
     r.VERSION=VERSION;r.ROOT=ROOT;r.config=config;r.TRAINER_SCRIPT='scripts/train_matched_local_warmup.py'
+    from scripts.semantic_repair_offline import check_text_cache
+    r.text_cache=check_text_cache
+    def dependencies(v,ds):
+        if (v,ds)!=('warmup','richhf'):raise ValueError('Matched warmup source is RichHF-only')
+        return dict(r.source(),original_text_cache=r.text_cache(config(v,ds)))
+    r.dependencies=dependencies
     files=r.local_files
     r.local_files=lambda v:(*files(v),'matched_warmup_budget.json')
     original_verify=r.verify
