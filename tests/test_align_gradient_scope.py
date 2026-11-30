@@ -338,6 +338,13 @@ class Protocol(unittest.TestCase):
             self.assertIn('preflight --queue warm-chain --continue',(root/'trace').read_text())
             env['REJECT']='0';r=subprocess.run(command,env=env,capture_output=True,text=True)
             self.assertEqual(r.returncode,0);self.assertIn('PID=',r.stdout)
+            # All stages use one foreground runner on the selected physical GPU.
+            env['CUDA_VISIBLE_DEVICES']='0'
+            command[-1]='all'
+            r=subprocess.run(command,env=env,capture_output=True,text=True)
+            self.assertEqual(r.returncode,0);self.assertIn('GPU=0',r.stdout)
+            self.assertIn('preflight --queue all --continue',(root/'trace').read_text())
+            self.assertEqual(len(list((root/'run_logs').glob('align_gradient_all_*/console.log'))),1)
 
 
 if __name__=='__main__':unittest.main()

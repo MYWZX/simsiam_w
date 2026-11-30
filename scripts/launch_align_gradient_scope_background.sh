@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export HF_HUB_OFFLINE=1
 queue="${1:-direct}"
-[[ "$queue" == direct || "$queue" == warm-chain ]] || { echo 'Usage: direct|warm-chain [options]' >&2; exit 2; }
+[[ "$queue" == direct || "$queue" == warm-chain || "$queue" == all ]] || { echo 'Usage: direct|warm-chain|all [options]' >&2; exit 2; }
 shift "$(( $# > 0 ? 1 : 0 ))"
 bash scripts/run_align_gradient_scope.sh preflight --queue "$queue" --continue "$@"
 mkdir -p run_logs

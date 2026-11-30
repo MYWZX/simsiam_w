@@ -56,7 +56,26 @@ head/local相对旧local_rank只改变辅助梯度路由；warm相对τ=0.1对�
 验证旧对照实际权重、配置、来源、配对、分组/数量/学习率、实际成员及随机投影初始化。
 task_gradient_probe仍未启用，不伪造任务梯度测量；路由声明和合成梯度测试不冒充服务器实测冲突。
 
-## 服务器两卡自动运行
+## GPU0单卡顺序运行
+
+20轮沿用已有局部热身预算，并非理论上必须。本组会增加RichHF数据暴露和计算，
+只能研究额外局部预训练是否有效，不能与head/local称为同总预算公平比较。
+head/local沿用已有共同预训练和相同60轮下游，适合本轮主对照。
+若需判断热身目标本身的优势，还应给控制组相同20轮RichHF数据/更新预算；本轮未实现该预算控制，不能作该因果结论。
+
+所有新阶段在GPU0依次运行（包含额外局部热身）：
+
+```bash
+git pull --ff-only origin work && \
+CUDA_VISIBLE_DEVICES=0 bash scripts/launch_align_gradient_scope_background.sh all
+```
+
+顺序：RichHF局部热身20轮 → head两数据集 → local两数据集 → warm两数据集。
+同一队列只同时运行一个trainer，子进程继承GPU0设置，后台日志路径自动打印。
+若本轮只做同预算主对照，将all换为direct，运行4次下游，不启动局部预训练。
+已有进程不能靠更改CUDA_VISIBLE_DEVICES迁移；若此前两卡队列已启动，先核查并停妥原队列，避免重复启动。
+
+## 两卡入口仍保留，当前请求不使用
 
 ```bash
 git pull --ff-only origin work
