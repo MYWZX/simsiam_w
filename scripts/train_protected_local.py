@@ -70,8 +70,10 @@ def fit(model,loaders,cfg,upstream,initialization,device):
         if not maximize:raise ValueError('Local experiment requires maximum validation Align SROCC')
         improved=best is None or value>best
         if improved:best=value;best_epoch=epoch;best_local=local_state(model)
+        schedule = ({'lr_'+g['name']:float(g['lr']) for g in optimizer.param_groups}
+                    if cfg['train'].get('matched_local_warmup') else {})
         log.log(event='epoch',epoch=epoch,metrics={**{'train_'+k:v for k,v in tr.items()},
-            **{'val_'+k:v for k,v in va.items()},'selection_metric':key,'best_selection_value':best},
+            **{'val_'+k:v for k,v in va.items()},**schedule,'selection_metric':key,'best_selection_value':best},
             best_epoch=best_epoch,is_best=improved)
     model.load_state_dict(best_local,strict=False)
     after=frozen_digest(model)
@@ -93,11 +95,12 @@ def fit(model,loaders,cfg,upstream,initialization,device):
     return final
 
 
-def main():
+def main(protocol=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--config',required=True);a=p.parse_args()
     cfg=yaml.safe_load(Path(a.config).read_text())
     if not torch.cuda.is_available():raise RuntimeError('Server CUDA required; cloud CPU training refused')
-    from scripts import run_protected_local as protocol
+    if protocol is None:
+        from scripts import run_protected_local as protocol
     variant=cfg['train']['protected_local_variant'];ds=cfg['train']['protected_local_dataset']
     if cfg!=protocol.config(variant,ds):raise ValueError('Unexpected local configuration')
     d=Path(cfg['output_dir']);launch=json.loads((d/'launch_manifest.json').read_text())
@@ -135,6 +138,9 @@ def main():
         raw=(loaders[0].dataset.datasets[0].dataset,loaders[1].dataset.datasets[0],loaders[2].dataset.datasets[0])
         write_json_new(d/'official_split_manifest.json',dataset_manifest(raw))
         loaders=(CleanRichHFLoader(loaders[0]),CleanRichHFLoader(loaders[1]),None)
+        if cfg['train'].get('matched_local_warmup'):
+            write_json_new(d/'matched_warmup_budget.json',dict(epochs=cfg['train']['epochs'],
+                train_batches=len(loaders[0]),val_batches=len(loaders[1]),test_evaluated=False))
     else:
         from utils.split_seed_evidence import record_split
         record_split(cfg,loaders,d)

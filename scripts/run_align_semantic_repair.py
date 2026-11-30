@@ -190,7 +190,7 @@ def verify(variant,dataset,pairs_root=DEFAULT_PAIRS):
         if (record.get('version')!='match_statistics_residual_v1' or record.get('initial_logit_delta')!=0
                 or len(params)!=4 or sum(math.prod(p['shape']) for p in params)!=129
                 or m.get('semantic_training_pairs')):raise ValueError('Stats initialization/independence missing')
-    else:
+    elif variant=='rank':
         options=c['train']['semantic_pair_rank'];document,cases,_,sha=training.read_pairs(options['pairs_file'],options['pairs_sha256'])
         if (file_digest(d/'semantic_training_pairs.json')!=sha
                 or m.get('semantic_training_pairs',{}).get('pairs_sha256')!=sha
@@ -200,6 +200,12 @@ def verify(variant,dataset,pairs_root=DEFAULT_PAIRS):
                 or document['training_indices']!=split['indices']['train']
                 or any(case['row_index'] not in split['indices']['train'] for case in document['cases'])):
             raise ValueError('Training pair provenance/independence mismatch')
+    elif variant=='warm':
+        from utils.matched_local_warmup import verify_transfer_record
+        verify_transfer_record(c,m.get('local_warm_start'))
+        if m.get('semantic_training_pairs') or m.get('match_residual_initialization'):
+            raise ValueError('Warm projection control must have no paired ranking or residual scorer')
+    else:raise ValueError('Unsupported semantic experiment variant')
     total_pair_coverage=0.0
     for row in epochs:
         metrics=json.loads(row['metrics_json']);t=c['train'];p='train_train_'

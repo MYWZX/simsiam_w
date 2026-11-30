@@ -1,5 +1,7 @@
 # 仅局部配对排序：删除最终分数的辅助排序项
 
+后续独立的辅助梯度路由及匹配局部预训练对照见[梯度范围实验](align_gradient_scope.md)。
+
 版本`projection_only_v1_v2_align_local_rank_v1`；训练损失版本`reviewed_train_local_rank_v1`。
 只新增3K、2023各一条独立60轮下游轨迹，不重新预训练、不跑1K、不改原基线及历史rank结果。
 

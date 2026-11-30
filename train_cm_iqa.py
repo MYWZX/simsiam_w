@@ -2199,6 +2199,9 @@ def main():
             raise ValueError('Reviewed training requires the pinned original pretraining source')
         bank=ReviewedTrainPairs(cfg,(train_loader,val_loader,test_loader))
         model._semantic_pair_bank=bank
+        from utils.semantic_training import routing_record
+        routing=routing_record(model,cfg)
+        if routing is not None:bank.record['gradient_routing']=routing
         from pathlib import Path
         with (Path(outdir)/'semantic_training_pairs.json').open('xb') as stream:stream.write(bank.raw)
         logger.log(event='semantic_training_pairs',epoch=0,metrics=bank.record)
@@ -2234,6 +2237,11 @@ def main():
         if metadata is not None:
             metadata["region_word_initialization"] = region_record
             metadata["region_word_version"] = "clip_region_word_v1"
+    if 'local_warm_start' in cfg['train']:
+        from utils.matched_local_warmup import apply_projection_start
+        warm_record=apply_projection_start(model,cfg)
+        logger.log(event='local_warm_start',epoch=0,metrics=warm_record)
+        if metadata is not None:metadata['local_warm_start']=warm_record
     if metadata_enabled:
         # Hash again after both model construction and checkpoint loading. A
         # replaced input must not silently acquire an unrelated provenance hash.

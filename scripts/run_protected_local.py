@@ -19,6 +19,7 @@ from scripts import run_projection_only_v1_baseline as base
 from scripts import run_align_tuning as original
 from utils.protected_local import FULL_FORMAT,LOCAL_FORMAT,ALLOWED
 VERSION='projection_only_v1_v2_protected_local_v1'
+TRAINER_SCRIPT='scripts/train_protected_local.py'
 DATASETS=('agiqa3k','aigciqa2023')
 VARIANTS=('old','scratch','warm')
 
@@ -222,7 +223,7 @@ def run(v,ds,continue_completed=False):
     d.mkdir(parents=True,exist_ok=False);c=config(v,ds)
     with (d/'launch_config.yaml').open('x') as f:yaml.safe_dump(c,f,sort_keys=False)
     base.write_new(d/'launch_manifest.json',dict(version=VERSION,variant=v,dataset=ds,dependencies=dep,config_sha256=base.digest(d/'launch_config.yaml')))
-    command=[sys.executable,'scripts/train_protected_local.py','--config',str(d/'launch_config.yaml')]
+    command=[sys.executable,TRAINER_SCRIPT,'--config',str(d/'launch_config.yaml')]
     with (d/'console.log').open('x') as log:
         process=subprocess.Popen(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
         for line in process.stdout:log.write(line);log.flush();print(line,end='',flush=True)

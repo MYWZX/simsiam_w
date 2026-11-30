@@ -15,6 +15,9 @@ from torch.nn import functional as F
 PAIR_FORMAT = 'semantic_training_pairs_v1'
 RANK_VERSION = 'reviewed_train_rank_v1'
 LOCAL_RANK_VERSION = 'reviewed_train_local_rank_v1'
+ROUTED_RANK_VERSION = 'reviewed_train_local_routed_rank_v1'
+ROUTING_PREFIXES = {'head': ('align_patch_head.',),
+                    'local': ('align_region_word.', 'align_patch_head.')}
 SOURCE_SHA = 'fa702194827ea2023375cef8dfec6014e9dd91fd80207a00ecebbb7ae6e34686'
 
 
@@ -28,6 +31,9 @@ def original_prompt(dataset, index):
 
 def validate_configuration(cfg):
     m, t = cfg.get('model', {}), cfg.get('train', {})
+    if 'local_warm_start' in t:
+        from utils.matched_local_warmup import validate_downstream_config
+        validate_downstream_config(cfg)
     stats, rank = m.get('align_match_residual'), t.get('semantic_pair_rank')
     if not stats and not rank:
         return
@@ -47,14 +53,18 @@ def validate_configuration(cfg):
     if stats and stats != {'version': 'match_statistics_residual_v1'}:
         raise ValueError('Unknown matching-statistics residual configuration')
     if rank:
-        if (set(rank) != {'version', 'pairs_file', 'pairs_sha256', 'weight', 'margin'}
-                or rank['version'] not in (RANK_VERSION, LOCAL_RANK_VERSION) or not isinstance(rank['pairs_file'], str)
+        routed = rank.get('version') == ROUTED_RANK_VERSION
+        keys = {'version', 'pairs_file', 'pairs_sha256', 'weight', 'margin'} | ({'gradient_scope'} if routed else set())
+        if (set(rank) != keys
+                or rank['version'] not in (RANK_VERSION, LOCAL_RANK_VERSION, ROUTED_RANK_VERSION) or not isinstance(rank['pairs_file'], str)
                 or not isinstance(rank['pairs_sha256'], str) or len(rank['pairs_sha256']) != 64
                 or any(c not in '0123456789abcdef' for c in rank['pairs_sha256'])
                 or not all(math.isfinite(rank[k]) and 0 < rank[k] <= .1 for k in ('weight', 'margin'))):
             raise ValueError('Reviewed rank requires version, sealed pairs/hash, weight/margin in (0,.1]')
-        if rank['version'] == LOCAL_RANK_VERSION and (rank['weight'] != .01 or rank['margin'] != .02):
+        if rank['version'] in (LOCAL_RANK_VERSION, ROUTED_RANK_VERSION) and (rank['weight'] != .01 or rank['margin'] != .02):
             raise ValueError('Local-only rank fixes the original local coefficient .01 and margin .02')
+        if routed and rank['gradient_scope'] not in ROUTING_PREFIXES:
+            raise ValueError('Routed local rank supports only head or local gradient scopes')
         d = cfg.get('dataset', {})
         if (d.get('train_augmentation_mode') != 'quality_safe' or d.get('quality_safe_flip_prob') != 0
                 or d.get('mirror_augmentation', {}).get('enabled')
@@ -141,7 +151,7 @@ class ReviewedTrainPairs:
             review_provenance=document.get('review_provenance'),
             scheduling='one reviewed pair per matching batch image; sorted case_id, rotate by epoch; no new sampler/RNG',
             auxiliary_forward='reuse same augmented visual tensors; alignment-only deterministic eval-mode with autograd; no BN updates')
-        if self.options['version'] == LOCAL_RANK_VERSION:
+        if self.options['version'] in (LOCAL_RANK_VERSION, ROUTED_RANK_VERSION):
             self.record['objective'] = dict(outputs=['s_align_patch'], local_coefficient=.01,
                                             final_coefficient=0., margin=.02)
 
@@ -179,6 +189,44 @@ def deterministic_alignment(model):
             module.training = mode
 
 
+def routing_record(model, cfg):
+    options = cfg.get('train', {}).get('semantic_pair_rank', {})
+    if options.get('version') != ROUTED_RANK_VERSION:
+        return None
+    prefixes = ROUTING_PREFIXES[options['gradient_scope']]
+    names = [n for n,p in model.named_parameters() if p.requires_grad and n.startswith(prefixes)]
+    if not names or any(not any(n.startswith(prefix) for n in names) for prefix in prefixes):
+        raise ValueError('Auxiliary routing target missing or frozen in the main optimizer')
+    return dict(version=ROUTED_RANK_VERSION, scope=options['gradient_scope'], prefixes=list(prefixes),
+                parameters=names, cached_visual_detached=True, main_mos_routing='unchanged',
+                auxiliary_autocast_weight_cache=False,
+                normal_trainable_parameters=[n for n,p in model.named_parameters() if p.requires_grad])
+
+
+@contextmanager
+def auxiliary_routing(model, cfg, cached):
+    record = routing_record(model, cfg)
+    if record is None:
+        yield cached
+        return
+    # Main-forward graphs already exist. Restore every flag before the normal
+    # backward, preserving main MOS gradients/optimizer/AMP behavior. Auxiliary
+    # graphs see only allowed leaf parameters and detached cached visual inputs.
+    flags = [(p,p.requires_grad) for p in model.parameters()]
+    allowed = set(record['parameters'])
+    try:
+        for name,p in model.named_parameters():
+            if name not in allowed:p.requires_grad_(False)
+        device=cached['s_align'].device.type
+        # Reusing autocast weights from the main forward could retain their old
+        # gradient edges despite temporarily frozen leaves. Preserve the outer
+        # AMP dtype/enabled state but build fresh casts for this auxiliary call.
+        with torch.autocast(device_type=device,enabled=torch.is_autocast_enabled(device),cache_enabled=False):
+            yield {k:v.detach() if torch.is_tensor(v) else v for k,v in cached.items()}
+    finally:
+        for p,flag in flags:p.requires_grad_(flag)
+
+
 def pair_ranking_loss(model, out, batch, cfg, epoch):
     bank = getattr(model, '_semantic_pair_bank', None)
     if bank is None or not model.training:
@@ -189,22 +237,22 @@ def pair_ranking_loss(model, out, batch, cfg, epoch):
     device = out['s_align'].device
     indices = torch.tensor([i for i, _ in pairs] * 2, dtype=torch.long, device=device)
     prompts = [c['original_prompt'] for _, c in pairs] + [c['edited_prompt'] for _, c in pairs]
-    with deterministic_alignment(model):
-        predictions = model.alignment_from_cached_image(out, indices, prompts)
+    with deterministic_alignment(model), auxiliary_routing(model, cfg, out) as cached:
+        predictions = model.alignment_from_cached_image(cached, indices, prompts)
     n = len(pairs)
     # Legacy: .02 * .5 * (final + local) = .01 final + .01 local.
     # New explicit version: .01 * local, deleting only the final term.
     # Keep the same cached-image forward, masks, BN/dropout modes and RNG.
     options = cfg['train']['semantic_pair_rank']
     version = options['version']
-    if version not in (RANK_VERSION, LOCAL_RANK_VERSION):
+    if version not in (RANK_VERSION, LOCAL_RANK_VERSION, ROUTED_RANK_VERSION):
         raise ValueError('Unknown semantic ranking objective version')
-    keys = ('s_align_patch',) if version == LOCAL_RANK_VERSION else ('s_align', 's_align_patch')
+    keys = ('s_align', 's_align_patch') if version == RANK_VERSION else ('s_align_patch',)
     terms = []
     for key in keys:
         positive, negative = predictions[key][:n], predictions[key][n:]
         terms.append(F.relu(float(cfg['train']['semantic_pair_rank']['margin']) - positive + negative).mean())
-    return (terms[0] if version == LOCAL_RANK_VERSION else .5 * (terms[0] + terms[1])), n
+    return (.5 * (terms[0] + terms[1]) if version == RANK_VERSION else terms[0]), n
 
 
 def residual_initialization(model):
