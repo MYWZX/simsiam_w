@@ -2232,7 +2232,7 @@ def main():
     from utils.task_gradient_probe import new_region_parameter_record
     region_record = new_region_parameter_record(model)
     if region_record:
-        print("[INFO] New region-word parameters (not inherited):", region_record)
+        print("[INFO] Region-word parameter initialization:", region_record)
         logger.log(event="region_word_initialization", epoch=0, metrics={"parameters": region_record})
         if metadata is not None:
             metadata["region_word_initialization"] = region_record

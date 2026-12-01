@@ -202,7 +202,7 @@ def unpack_loaders(loaders):
 
 
 def _extract_representation_state(state: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-    """Keep only encoder/Fusion/text projection weights used by downstream IQA."""
+    """Keep persistent encoders/projections; include region projectors only with their signature."""
     prefixes = (
         "iqa.backbone.global_encoder.",
         "iqa.backbone.global_adapter.",
@@ -241,6 +241,9 @@ def _extract_representation_state(state: Dict[str, torch.Tensor]) -> Dict[str, t
     )
     if "iqa.dual_quality_signature" in state:
         prefixes += tuple("iqa." + prefix for prefix in DUAL_QUALITY_TRANSFER_PREFIXES)
+    if 'iqa.main_region_pretraining_signature' in state or 'main_region_pretraining_signature' in state:
+        prefixes += ('iqa.align_region_word.', 'iqa.main_region_pretraining_signature',
+                     'align_region_word.', 'main_region_pretraining_signature')
     compact = {key: value for key, value in state.items() if key.startswith(prefixes)}
     if not compact:
         raise RuntimeError("No downstream representation weights found in pretraining state.")
@@ -329,6 +332,7 @@ def build_optimizer(cfg: Dict, model: torch.nn.Module):
         "align_text_adapter",
     )
     align_patch_prefixes = (
+        "align_region_word",
         "align_patch_img_proj",
         "align_patch_txt_proj",
         "align_patch_adapter",
@@ -2855,6 +2859,8 @@ def main():
         raise ValueError("Phase experiments do not support implicit resume; preserve interrupted outputs")
     phase_record = initialize_phase(model, cfg)
     optimizer = build_optimizer(cfg, model)
+    from utils.main_region_pretraining import record_initialization
+    record_initialization(model, optimizer, cfg)
     scheduler = CosineAnnealingLR(
         optimizer,
         T_max=int(cfg["train"].get("epochs", 40)),

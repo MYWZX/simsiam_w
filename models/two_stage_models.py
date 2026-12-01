@@ -1145,6 +1145,11 @@ class CrossModalIQAFullModel(nn.Module):
         # inherited modules and reset scoring heads retain baseline initialization.
         region_cfg = mcfg.get("align_region_word", {})
         self.align_region_word = None
+        from utils.main_region_pretraining import validate as validate_main_region
+        self.main_region_transfer = validate_main_region(cfg)
+        self.main_region_pretraining = self.main_region_transfer and bool(cfg.get('train', {}).get('use_joint_iqa_pretraining'))
+        if self.main_region_transfer:
+            self.register_buffer('main_region_pretraining_signature', torch.tensor(1, dtype=torch.int64))
         if region_cfg:
             if region_cfg != {"version": "clip_region_word_v1"}:
                 raise ValueError("align_region_word requires version=clip_region_word_v1 only")
@@ -1152,7 +1157,7 @@ class CrossModalIQAFullModel(nn.Module):
             if (not self.backbone.projection_only or self.align_control_enabled
                     or self.align_local_temperature != 1.0 or self.use_align_prompt_cross_attention
                     or self.use_align_vmamba or self.use_align_text_bank
-                    or tcfg.get("use_joint_iqa_pretraining", False)
+                    or (tcfg.get("use_joint_iqa_pretraining", False) and not self.main_region_pretraining)
                     or not tcfg.get("two_output_only", False) or tcfg.get("quality_only", False)
                     or self.shared_projection_project_patches or not self.shared_simsiam_projection
                     or self.align_global_feature != "g" or not self.dual_quality_representation
@@ -1175,13 +1180,14 @@ class CrossModalIQAFullModel(nn.Module):
                 self.align_region_word = RegionWordAlignment(
                     int(visual.backbone.conv1.out_channels),
                     int(self.backbone.text_encoder.model.token_embedding.embedding_dim), fused_dim)
-            for module in (self.align_patch_adapter, self.align_patch_img_proj, self.align_patch_txt_proj):
-                module.requires_grad_(False)
+            if not self.main_region_pretraining:
+                for module in (self.align_patch_adapter, self.align_patch_img_proj, self.align_patch_txt_proj):
+                    module.requires_grad_(False)
 
         evidence_cfg = mcfg.get('align_evidence', {})
         self.align_evidence = None
         if evidence_cfg:
-            if (not self.backbone.projection_only or cfg.get('train',{}).get('use_joint_iqa_pretraining',False)
+            if (not self.backbone.projection_only or (cfg.get('train',{}).get('use_joint_iqa_pretraining',False) and not self.main_region_pretraining)
                     or self.align_control_enabled or self.align_local_temperature != 1.0
                     or self.use_align_prompt_cross_attention or self.use_align_vmamba or self.use_align_text_bank
                     or self.backbone.use_global_adapter
@@ -1655,6 +1661,12 @@ class CrossModalIQAFullModel(nn.Module):
             g = torch.ones_like(s_global) if self.align_output_mode == "global" else torch.full_like(s_global, 0.5)
             s_align = s_global if self.align_output_mode == "global" else 0.5 * (s_global + s_patch)
         s_align_base = s_align
+        if self.main_region_pretraining:
+            # Preserve the existing P0/map and global Prompt SimSiam routes.
+            # Only Clean View's local MOS score uses the new CLIP-token route.
+            legacy_patches = self.align_patch_adapter(patch_tokens)
+            p_img = F.normalize(self.align_patch_img_proj(legacy_patches), dim=-1, eps=1e-6)
+            p_txt = F.normalize(self.align_patch_txt_proj(text_align), dim=-1, eps=1e-6)
         align_text_out = {}
         if self.align_text_bank is not None:
             # Pair features already include the Prompt; use the same learned
@@ -1789,7 +1801,7 @@ class CrossModalIQAFullModel(nn.Module):
             return out
 
         align_patch_tokens = (self._make_patch_tokens(img["f_loc"])
-                              if self.align_region_word is None else None)
+                              if self.align_region_word is None or self.main_region_pretraining else None)
         align_global = img["z"]
         if self.align_global_feature == "g":
             align_global = self.backbone.fusion.semantic_proj(img["f_sem"])
@@ -2307,6 +2319,10 @@ def load_pretrained_backbone(
     state = ckpt.get("model", ckpt.get("state_dict", ckpt))
     target = model.state_dict()
     normalized_source = {k.removeprefix('module.').removeprefix('iqa.'): v for k,v in state.items()}
+    from utils.main_region_pretraining import check_transfer, record_transfer, SIGNATURE
+    check_transfer(model, ckpt, normalized_source, load_scope)
+    if getattr(model, 'main_region_transfer', False):
+        representation_prefixes += ('align_region_word.', SIGNATURE)
     nss_signature = 'nss_descriptor_signature'
     if (nss_signature in normalized_source) != (nss_signature in target):
         raise RuntimeError('NSS descriptor mismatch: legacy and standard MSCN checkpoints cannot mix')
@@ -2557,6 +2573,7 @@ def load_pretrained_backbone(
             raise RuntimeError(f"Incomplete projection-only representation transfer: {sorted(absent)}")
         print(f"[INFO] projection_only_v1: explicitly ignored legacy fusion tensors: {sorted(ignored_fusion)}")
     missing, unexpected = model.load_state_dict(loadable, strict=False)
+    record_transfer(model, normalized_source)
     # Older class-context checkpoints predate the initialization anchor buffer.
     # Treat their loaded context as the anchor so enabling the new regularizer
     # never pulls an old checkpoint toward a fresh random initialization.

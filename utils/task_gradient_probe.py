@@ -78,11 +78,11 @@ def maybe_record_probe(model, losses, cfg, epoch, step, loss_scale=1.0, scaler=N
 
 
 def new_region_parameter_record(model):
-    """Explicitly declare the only added trainable parameters, never inherited."""
+    """Fingerprint random or explicitly main-pretrained region projections."""
     records = []
     for name, p in model.named_parameters():
         if name.startswith('align_region_word.'):
             data = p.detach().float().cpu().contiguous().numpy().tobytes()
-            records.append(dict(name=name, shape=list(p.shape), initialization='new_random',
+            records.append(dict(name=name, shape=list(p.shape), initialization=getattr(model, '_region_projection_initialization', 'new_random'),
                                 sha256=hashlib.sha256(data).hexdigest()))
     return records
