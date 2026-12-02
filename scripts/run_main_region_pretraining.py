@@ -34,6 +34,8 @@ EPOCHS, BATCHES = 19, 1976
 SCHEDULER_EPOCHS = 50
 HISTORICAL_EPOCHS = 19
 PROTOCOL_DOC = 'docs/main_region_pretraining.md'
+GPU = 0
+PACK_NOTE = 'Compare new control vs region; historical scores remain historical. Equal batches, not equal FLOPs.'
 HISTORICAL = 'richhf18k_projection_only_v1_baseline_ctx5_dev_seed42'
 HISTORICAL_CSV_SHA = 'b05cbe059d74ee0f52054449737a2c66e7aed434feddba1c9deefc1c66c225fe'
 HISTORICAL_SNAPSHOT_SHA = '39bb696adbb69ca38e5406d295f5c19a60b08e0ba9fef4a629e5e59fdc6329ae'
@@ -275,13 +277,15 @@ def downstream_artifacts(arm, ds, fp):
         if (manifest['source_sha256'] != fp['sha256'] or manifest['last_epoch'] != 60
                 or manifest['sha256'] != base.digest(d/('semantic_'+policy+'.pth'))):
             raise ValueError('Selected full downstream checkpoint/source changed')
-    peer, _ = paths('region' if arm == 'control' else 'control', ds)
-    if (peer/'completion_manifest.json').is_file():
-        other = base.read_json(peer/'data_split_manifest.json')
-        actual = base.read_json(d/'data_split_manifest.json')
-        for k in ('indices', 'dataset_ids_sha256', 'test_ids_sha256'):
-            if actual[k] != other[k]:
-                raise ValueError('Paired downstream memberships differ')
+    for peer_arm in ARMS:
+        if peer_arm == arm: continue
+        peer, _ = paths(peer_arm, ds)
+        if (peer/'completion_manifest.json').is_file():
+            other = base.read_json(peer/'data_split_manifest.json')
+            actual = base.read_json(d/'data_split_manifest.json')
+            for k in ('indices', 'dataset_ids_sha256', 'test_ids_sha256'):
+                if actual[k] != other[k]:
+                    raise ValueError('Paired downstream memberships differ')
 
 
 def verify_seal(d, table):
@@ -329,14 +333,15 @@ def preflight(plan, skip_complete=False):
             from utils.refit_protocol import digest
             if digest(cohort) != budget['official_split_sha256']:
                 raise ValueError('Actual official RichHF memberships/label-source fingerprints differ from original baseline')
-        peer_arm = 'region' if arm == 'control' else 'control'
-        peer, _ = paths(peer_arm, stage)
-        if (peer/'completion_manifest.json').is_file():
-            verify(peer_arm, stage)
-            recorded = base.read_json(peer/('official_split_manifest.json' if stage == 'pretrain' else 'data_split_manifest.json'))
-            keys = tuple(cohort) if stage == 'pretrain' else ('indices', 'dataset_ids_sha256', 'test_ids_sha256', 'split_sizes', 'train_batches')
-            if any(cohort[k] != recorded[k] for k in keys):
-                raise ValueError('Pending run differs from completed peer memberships')
+        for peer_arm in ARMS:
+            if peer_arm == arm: continue
+            peer, _ = paths(peer_arm, stage)
+            if (peer/'completion_manifest.json').is_file():
+                verify(peer_arm, stage)
+                recorded = base.read_json(peer/('official_split_manifest.json' if stage == 'pretrain' else 'data_split_manifest.json'))
+                keys = tuple(cohort) if stage == 'pretrain' else ('indices', 'dataset_ids_sha256', 'test_ids_sha256', 'split_sizes', 'train_batches')
+                if any(cohort[k] != recorded[k] for k in keys):
+                    raise ValueError('Pending run differs from completed peer memberships')
         if stage in cohorts and cohorts[stage] != cohort:
             raise ValueError('Paired actual data memberships differ')
         cohorts[stage] = cohort
@@ -347,8 +352,8 @@ def preflight(plan, skip_complete=False):
 
 def run(arms, phase, skip_complete=False, preflight_only=False):
     import torch
-    if os.environ.get('CUDA_VISIBLE_DEVICES') != '0' or not torch.cuda.is_available():
-        raise RuntimeError('Server GPU0 required; CPU/cloud or other-GPU launch refused')
+    if os.environ.get('CUDA_VISIBLE_DEVICES') != str(GPU) or not torch.cuda.is_available():
+        raise RuntimeError(f'Server GPU{GPU} required; CPU/cloud or other-GPU launch refused')
     plan = stages(arms, phase)
     cache = preflight(plan, skip_complete)
     if preflight_only:
@@ -399,9 +404,9 @@ def pack(arms, destination):
     files.add(ROOT/PROTOCOL_DOC)
     proof = dict(version=VERSION, sources=fingerprints, main_pretrain_epochs=EPOCHS,
                  main_pretrain_processed_batches=EPOCHS*BATCHES, scheduler_T_max=SCHEDULER_EPOCHS,
-                 downstream_epochs=60, additional_warmup_epochs=0, gpu=0,
+                 downstream_epochs=60, additional_warmup_epochs=0, gpu=GPU,
                  primary_selection='val_quality_SROCC', secondary_selection='val_quality_align_mean_SROCC',
-                 note='Compare new control vs region; historical scores remain historical. Equal batches, not equal FLOPs.')
+                 note=PACK_NOTE)
     if any(p.is_symlink() for p in files): raise ValueError('Symlinked result artifact refused')
     with Path(destination).open('xb') as stream, tarfile.open(fileobj=stream, mode='w:gz') as tar:
         for p in sorted(files): tar.add(p, arcname=str(p.relative_to(ROOT)), recursive=False)

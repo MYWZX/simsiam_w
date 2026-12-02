@@ -85,9 +85,13 @@ def verify_checkpoint(path, cfg, epoch):
             or checkpoint.get('epoch') != epoch):
         raise ValueError('Checkpoint mode/source/selection identity mismatch')
     keys = tuple(checkpoint['model'])
+    from utils.relation_module_ablation import validate_state, variant
+    validate_state(checkpoint['model'], cfg)
     required = ('iqa.backbone.fusion.semantic_proj.', 'iqa.quality_adapter.',
                 'iqa.shared_image_projector.', 'iqa.shared_text_projector.',
                 'iqa.local_patch_proj.', 'iqa.quality_local_encoder.')
+    if variant(cfg) == 'no_pi':
+        required = tuple(k for k in required if k != 'iqa.shared_image_projector.')
     if any(not any(k.startswith(prefix) for k in keys) for prefix in required):
         raise ValueError('Checkpoint lacks required projection-only representations')
     if any(k.startswith('iqa.backbone.fusion.') and not k.startswith('iqa.backbone.fusion.semantic_proj.') for k in keys):

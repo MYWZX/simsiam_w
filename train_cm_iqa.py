@@ -2230,6 +2230,12 @@ def main():
         if metadata is not None:
             metadata['alignment_evidence_initialization'] = record
     from utils.task_gradient_probe import new_region_parameter_record
+    from utils.relation_module_ablation import record as relation_record
+    relation = relation_record(model)
+    if relation is not None:
+        logger.log(event='relation_module_ablation', epoch=0, metrics=relation)
+        if metadata is not None:
+            metadata['relation_module_ablation'] = relation
     region_record = new_region_parameter_record(model)
     if region_record:
         print("[INFO] Region-word parameter initialization:", region_record)

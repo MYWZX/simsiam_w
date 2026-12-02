@@ -1210,6 +1210,8 @@ class CrossModalIQAFullModel(nn.Module):
             # Preserve every existing initialization and subsequent RNG draw.
             with torch.random.fork_rng(devices=[]):
                 self.align_match_residual = MatchStatisticsResidual()
+        from utils.relation_module_ablation import apply as apply_relation_ablation
+        apply_relation_ablation(self, cfg)
 
     def _freeze_quality_adapter_bn_running_stats(self):
         # eval() changes BatchNorm's source of statistics, not requires_grad.
@@ -2321,6 +2323,10 @@ def load_pretrained_backbone(
     normalized_source = {k.removeprefix('module.').removeprefix('iqa.'): v for k,v in state.items()}
     from utils.main_region_pretraining import check_transfer, record_transfer, SIGNATURE
     check_transfer(model, ckpt, normalized_source, load_scope)
+    from utils.relation_module_ablation import check_transfer as check_relation_transfer, SIGNATURE as RELATION_SIGNATURE
+    check_relation_transfer(model, ckpt, normalized_source, load_scope)
+    if getattr(model, 'relation_ablation_variant', None):
+        representation_prefixes += (RELATION_SIGNATURE,)
     if getattr(model, 'main_region_transfer', False):
         representation_prefixes += ('align_region_word.', SIGNATURE)
     nss_signature = 'nss_descriptor_signature'
@@ -2386,7 +2392,8 @@ def load_pretrained_backbone(
             "checkpoints cannot be interchanged. Use matching layer3_4 pretraining "
             "and downstream; --reinit-local-projection does not convert architectures."
         )
-    source_shared = any(k.removeprefix("module.").removeprefix("iqa.").startswith("shared_image_projector.") for k in state)
+    shared_prefix = ('shared_text_projector.',) if getattr(model, 'relation_ablation_variant', None) == 'no_pi' else ('shared_image_projector.',)
+    source_shared = any(k.removeprefix("module.").removeprefix("iqa.").startswith(shared_prefix) for k in state)
     if source_shared != bool(getattr(model, "shared_simsiam_projection", False)):
         raise RuntimeError("Shared PI/PT architecture mismatch: use matching pretraining and downstream configs")
     source_dual = any(k.removeprefix("module.").removeprefix("iqa.").startswith(("dual_quality_signature", "quality_local_encoder.")) for k in state)

@@ -81,7 +81,8 @@ def record_transfer(model, source):
 
 def record_initialization(model, optimizer, cfg):
     protocol = cfg.get('train', {}).get('main_pretraining_protocol')
-    if protocol not in (PROTOCOL, PROTOCOL60):
+    from utils.relation_module_ablation import PROTOCOL as RELATION_PROTOCOL, record as relation_record
+    if protocol not in (PROTOCOL, PROTOCOL60, RELATION_PROTOCOL):
         return
     from utils.task_gradient_probe import new_region_parameter_record
     names = {id(p): n for n, p in model.named_parameters()}
@@ -91,5 +92,8 @@ def record_initialization(model, optimizer, cfg):
                   optimizer=[dict(name=g['name'], lr=g['lr'],
                                   parameters=[names[id(p)] for p in g['params']])
                              for g in optimizer.param_groups])
+    relation = relation_record(model.iqa)
+    if relation is not None:
+        record['relation_module_ablation'] = relation
     with (Path(cfg['output_dir']) / 'main_pretraining_initialization.json').open('x') as stream:
         json.dump(record, stream, indent=2)
