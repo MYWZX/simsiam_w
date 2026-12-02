@@ -31,6 +31,9 @@ ARMS = ('control', 'region')
 DATASETS = ('agiqa3k', 'aigciqa2023')
 STAGES = ('pretrain', *DATASETS)
 EPOCHS, BATCHES = 19, 1976
+SCHEDULER_EPOCHS = 50
+HISTORICAL_EPOCHS = 19
+PROTOCOL_DOC = 'docs/main_region_pretraining.md'
 HISTORICAL = 'richhf18k_projection_only_v1_baseline_ctx5_dev_seed42'
 HISTORICAL_CSV_SHA = 'b05cbe059d74ee0f52054449737a2c66e7aed434feddba1c9deefc1c66c225fe'
 HISTORICAL_SNAPSHOT_SHA = '39bb696adbb69ca38e5406d295f5c19a60b08e0ba9fef4a629e5e59fdc6329ae'
@@ -49,7 +52,7 @@ def expected_config(arm, stage):
         raise ValueError('Only control/region and RichHF/3K/2023 are supported')
     if stage == 'pretrain':
         c = yaml.safe_load((ROOT/'configs/projection_only_v1_baseline/pretrain.yaml').read_text())
-        c['train'].update(fixed_training_epochs=EPOCHS, main_pretraining_protocol=VERSION)
+        c['train'].update(epochs=SCHEDULER_EPOCHS, fixed_training_epochs=EPOCHS, main_pretraining_protocol=VERSION)
         if arm == 'region':
             c['model'].update(align_region_word={'version': 'clip_region_word_v1'},
                               align_evidence=evidence_config())
@@ -97,13 +100,13 @@ def original_budget():
     r = rows(path)
     epochs = [x for x in r if x['event'] == 'epoch']
     final = [json.loads(x['metrics_json']) for x in r if x['event'] == 'final']
-    if ([int(x['epoch']) for x in epochs] != list(range(1, EPOCHS+1))
-            or len(final) != 1 or final[0]['last_epoch'] != EPOCHS
+    if ([int(x['epoch']) for x in epochs] != list(range(1, HISTORICAL_EPOCHS+1))
+            or len(final) != 1 or final[0]['last_epoch'] != HISTORICAL_EPOCHS
             or any(json.loads(x['metrics_json'])['train_processed_steps'] != BATCHES for x in epochs)):
         raise ValueError('Historical actual pretraining budget is not 19 x 1976 batches')
     return dict(csv_sha256=HISTORICAL_CSV_SHA, snapshot_sha256=HISTORICAL_SNAPSHOT_SHA,
-                official_split_sha256=digest(old_split), epochs=EPOCHS, batches_per_epoch=BATCHES,
-                processed_batches=EPOCHS*BATCHES, scheduler_T_max=50,
+                official_split_sha256=digest(old_split), epochs=HISTORICAL_EPOCHS, batches_per_epoch=BATCHES,
+                processed_batches=HISTORICAL_EPOCHS*BATCHES, scheduler_T_max=50,
                 additional_warmup_epochs=0, old_project_weights_loaded=False,
                 note='Equal processed-batch budgets; compute and AMP-skipped updates may differ.')
 
@@ -156,7 +159,7 @@ def verify_pretrain_budget(r, init):
             or finals[0].get('last_epoch') != EPOCHS or finals[0].get('planned_training_epochs') != EPOCHS
             or not finals[0].get('fixed_training_budget')
             or finals[0].get('selection_metric') != 'val_component_anchor_SROCC'):
-        raise ValueError('Missing complete fresh fixed 19-epoch main pretraining')
+        raise ValueError(f'Missing complete fresh fixed {EPOCHS}-epoch main pretraining')
     values = []
     for row in epochs:
         m, epoch = json.loads(row['metrics_json']), int(row['epoch'])
@@ -169,9 +172,9 @@ def verify_pretrain_budget(r, init):
             raise ValueError('Nonfinite component anchor selection')
         values.append(value)
         for g in init['optimizer']:
-            lr = 1e-6+(g['lr']-1e-6)*(1+math.cos(math.pi*epoch/50))/2
+            lr = 1e-6+(g['lr']-1e-6)*(1+math.cos(math.pi*epoch/SCHEDULER_EPOCHS))/2
             if not math.isclose(m['lr_'+g['name']], lr, rel_tol=1e-10, abs_tol=1e-12):
-                raise ValueError('Original 50-epoch scheduler horizon was changed')
+                raise ValueError(f'Expected {SCHEDULER_EPOCHS}-epoch scheduler horizon')
     best = max(range(len(values)), key=values.__getitem__)+1
     if (finals[0]['best_component_anchor_epoch'] != best
             or finals[0]['best_component_anchor_selection_value'] != values[best-1]):
@@ -393,9 +396,9 @@ def pack(arms, destination):
         d, table = paths(arm, stage); files.add(table)
         files.update(p for p in d.iterdir() if p.is_file() and p.suffix in ('.json', '.jsonl', '.yaml', '.log'))
     files.update((ROOT/CONFIG).glob('*/*.yaml'))
-    files.add(ROOT/'docs/main_region_pretraining.md')
+    files.add(ROOT/PROTOCOL_DOC)
     proof = dict(version=VERSION, sources=fingerprints, main_pretrain_epochs=EPOCHS,
-                 main_pretrain_processed_batches=EPOCHS*BATCHES, scheduler_T_max=50,
+                 main_pretrain_processed_batches=EPOCHS*BATCHES, scheduler_T_max=SCHEDULER_EPOCHS,
                  downstream_epochs=60, additional_warmup_epochs=0, gpu=0,
                  primary_selection='val_quality_SROCC', secondary_selection='val_quality_align_mean_SROCC',
                  note='Compare new control vs region; historical scores remain historical. Equal batches, not equal FLOPs.')

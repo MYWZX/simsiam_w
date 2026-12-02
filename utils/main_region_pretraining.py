@@ -7,6 +7,7 @@ import torch
 
 VERSION = 'main_pretrain_region_v1'
 PROTOCOL = 'projection_only_v1_v2_main_region_v1'
+PROTOCOL60 = 'projection_only_v1_v2_main_region_60_v1'
 OPTION = 'region_projection_transfer'
 PREFIX = 'align_region_word.'
 SIGNATURE = 'main_region_pretraining_signature'
@@ -79,11 +80,12 @@ def record_transfer(model, source):
 
 
 def record_initialization(model, optimizer, cfg):
-    if cfg.get('train', {}).get('main_pretraining_protocol') != PROTOCOL:
+    protocol = cfg.get('train', {}).get('main_pretraining_protocol')
+    if protocol not in (PROTOCOL, PROTOCOL60):
         return
     from utils.task_gradient_probe import new_region_parameter_record
     names = {id(p): n for n, p in model.named_parameters()}
-    record = dict(version=PROTOCOL, original_pretrained_encoders=True,
+    record = dict(version=protocol, original_pretrained_encoders=True,
                   project_checkpoint_loaded=False, additional_warmup_epochs=0,
                   region=new_region_parameter_record(model.iqa),
                   optimizer=[dict(name=g['name'], lr=g['lr'],
