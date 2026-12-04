@@ -151,7 +151,7 @@ class RelationProtocolTests(unittest.TestCase):
         r=make_runner();control=control_runner()
         plan=r.stages(r.ARMS,'all')
         self.assertEqual(len(plan),9);self.assertEqual(sum(s=='pretrain' for _,s in plan),3)
-        self.assertEqual(plan[:3],[(arm,'pretrain') for arm in REMOVED])
+        self.assertEqual(plan[:3],[(arm,'pretrain') for arm in r.ARMS])
         self.assertTrue(all(stage!='pretrain' for _,stage in plan[3:]))
         for arm,stage in plan:
             c=r.config(arm,stage);old=control.config('control',stage)
@@ -198,7 +198,7 @@ class RelationProtocolTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):r.pack(r.ARMS,destination)
             with tarfile.open(destination) as archive:
                 proof=json.load(archive.extractfile('main_region_protocol.json'))
-                self.assertEqual(set(proof['sources']),set(REMOVED))
+                self.assertEqual(set(proof['sources']),set(r.ARMS))
                 self.assertEqual(proof['gpu'],1);self.assertEqual(proof['main_pretrain_epochs'],60)
                 self.assertEqual(proof['main_pretrain_processed_batches'],118560)
                 self.assertFalse(any(n.endswith('.pth') for n in archive.getnames()))

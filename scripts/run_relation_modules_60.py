@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.run_main_region_60 import make_runner as sixty_runner
 from utils.relation_module_ablation import PROTOCOL, VERSION, OPTION, REMOVED, IDS, MODULES
+ARMS = ('no_pi', 'no_ag', 'no_ag_at')
 
 
 def expected_record(arm):
@@ -14,14 +15,17 @@ def expected_record(arm):
                 surviving_modules=[k for k in MODULES if k not in REMOVED[arm]], signature=IDS[arm])
 
 
-def make_runner():
+def make_runner(*, arms=ARMS, version=PROTOCOL, config_dir='configs/relation_modules_60',
+                protocol_doc='docs/relation_modules_60.md', pack_note=None):
+    if not arms or len(set(arms)) != len(arms) or any(a not in REMOVED for a in arms):
+        raise ValueError('Specify unique supported relation ablation arms')
     r = sixty_runner()
-    r.VERSION = PROTOCOL
-    r.ARMS = tuple(REMOVED)
+    r.VERSION = version
+    r.ARMS = tuple(arms)
     r.GPU = 1
-    r.CONFIG = Path('configs/relation_modules_60')
-    r.PROTOCOL_DOC = 'docs/relation_modules_60.md'
-    r.PACK_NOTE = 'Three independent removals from the 60-epoch control: no_pi, no_ag, no_ag_at. No joint-region pretraining, no warmup; compare with the existing 60-epoch control, not historical 19-epoch scores. Equal batches, not equal FLOPs.'
+    r.CONFIG = Path(config_dir)
+    r.PROTOCOL_DOC = protocol_doc
+    r.PACK_NOTE = pack_note or 'Three independent removals from the 60-epoch control: no_pi, no_ag, no_ag_at. No joint-region pretraining, no warmup; compare with the existing 60-epoch control, not historical 19-epoch scores. Equal batches, not equal FLOPs.'
     original_budget = r.original_budget
     def budget():
         return dict(original_budget(), note=r.PACK_NOTE)
@@ -33,11 +37,11 @@ def make_runner():
         return original_stages(arms, phase)
     r.stages = stages
     template = sixty_runner()
-    template.VERSION = PROTOCOL
+    template.VERSION = version
     original_config = template.expected_config
 
     def expected_config(arm, stage):
-        if arm not in REMOVED: raise ValueError('Unknown PI/AG/AT ablation')
+        if arm not in r.ARMS: raise ValueError('Unknown PI/AG/AT ablation for this protocol')
         c = original_config('control', stage)
         c['model'][OPTION] = dict(version=VERSION, variant=arm)
         for k in ('run_id', 'output_dir', 'results_csv'):

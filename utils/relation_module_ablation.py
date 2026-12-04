@@ -4,12 +4,15 @@ from torch import nn
 
 VERSION = 'relation_modules_v1'
 PROTOCOL = 'projection_only_v1_v2_relation_modules_60_v1'
+NO_AT_PROTOCOL = 'projection_only_v1_v2_no_at_60_v1'
 OPTION = 'relation_module_ablation'
 SIGNATURE = 'relation_module_ablation_signature'
 REMOVED = {'no_pi': ('shared_image_projector',),
            'no_ag': ('align_global_adapter',),
-           'no_ag_at': ('align_global_adapter', 'align_text_adapter')}
-IDS = {name: index+1 for index, name in enumerate(REMOVED)}
+           'no_ag_at': ('align_global_adapter', 'align_text_adapter'),
+           'no_at': ('align_text_adapter',)}
+# Persistent IDs: never renumber historical checkpoint signatures.
+IDS = {'no_pi': 1, 'no_ag': 2, 'no_ag_at': 3, 'no_at': 4}
 MODULES = ('shared_image_projector', 'shared_text_projector', 'align_global_adapter', 'align_text_adapter')
 
 
