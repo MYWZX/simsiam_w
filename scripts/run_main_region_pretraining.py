@@ -268,7 +268,7 @@ def downstream_artifacts(arm, ds, fp):
     verify_lrs(rr, meta['optimizer_initialization'])
     verify_step_budget(rr, base.read_json(d/'data_split_manifest.json'))
     projections = meta['region_word_initialization']
-    expected = 'inherited_main_pretraining' if arm == 'region' else 'new_random'
+    expected = region_initialization(arm)
     if (len(projections) != 2 or any(x['initialization'] != expected for x in projections)
             or (arm == 'region' and {x['name']: x['sha256'] for x in projections} != fp['region_projection_sha256'])):
         raise ValueError('Downstream projector inheritance/random-control evidence mismatch')
@@ -286,6 +286,10 @@ def downstream_artifacts(arm, ds, fp):
             for k in ('indices', 'dataset_ids_sha256', 'test_ids_sha256'):
                 if actual[k] != other[k]:
                     raise ValueError('Paired downstream memberships differ')
+
+
+def region_initialization(arm):
+    return 'inherited_main_pretraining' if arm == 'region' else 'new_random'
 
 
 def verify_seal(d, table):

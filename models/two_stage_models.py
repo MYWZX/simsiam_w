@@ -1212,6 +1212,8 @@ class CrossModalIQAFullModel(nn.Module):
                 self.align_match_residual = MatchStatisticsResidual()
         from utils.relation_module_ablation import apply as apply_relation_ablation
         apply_relation_ablation(self, cfg)
+        from utils.parallel_local_pretraining import configure as configure_parallel_local
+        configure_parallel_local(self, cfg)
 
     def _freeze_quality_adapter_bn_running_stats(self):
         # eval() changes BatchNorm's source of statistics, not requires_grad.
@@ -1757,7 +1759,7 @@ class CrossModalIQAFullModel(nn.Module):
         # Keep high-resolution local crops isolated to the Quality branch.
         # Align continues to use the base-resolution shared visual path.
         img = (self.backbone.encode_image(image, return_global_tokens=True)
-               if self.align_region_word is not None and prompts is not None
+               if (self.align_region_word is not None or self.parallel_local_mode == 'pretrain') and prompts is not None
                else self.backbone.encode_image(image))
         quality_img = (
             self.backbone.encode_image(image, local_crops=local_crops)
@@ -1774,6 +1776,10 @@ class CrossModalIQAFullModel(nn.Module):
                 text_tokens, text_token_ids = self.backbone.text_encoder.encode_token_features(
                     prompts, image.device
                 )
+        parallel_cache = None
+        if self.parallel_local_mode == 'pretrain' and prompts is not None:
+            from utils.parallel_local_pretraining import capture
+            parallel_cache = capture(self.backbone.text_encoder, prompts, image.device, img['clip_patch_tokens'])
 
         quality_text_fused = (
             text_fused if self.quality_branch_use_text_gate else None
@@ -1795,6 +1801,8 @@ class CrossModalIQAFullModel(nn.Module):
             local_crops=local_crops,
         )
         out = {**img, **q_out}
+        if parallel_cache is not None:
+            out['parallel_local_cache'] = parallel_cache
 
         if prompts is None:
             out["s_align"] = torch.zeros_like(q_out["s_quality"])
@@ -2112,6 +2120,8 @@ class CrossModalIQAJointPretrain(nn.Module):
         if self.iqa.align_text_bank is not None:
             out["align_text_logits"] = score_clean["align_text_logits"]
             out["align_text_score"] = score_clean["align_text_score"]
+        if 'parallel_local_cache' in score_clean:
+            out['parallel_local_cache'] = score_clean['parallel_local_cache']
         if self.iqa.quality_text_bank is not None:
             if self.dual_quality_representation:
                 out.update({k: score_clean[k] for k in ("quality_text_logits", "quality_text_score")})
@@ -2325,6 +2335,10 @@ def load_pretrained_backbone(
     check_transfer(model, ckpt, normalized_source, load_scope)
     from utils.relation_module_ablation import check_transfer as check_relation_transfer, SIGNATURE as RELATION_SIGNATURE
     check_relation_transfer(model, ckpt, normalized_source, load_scope)
+    from utils.parallel_local_pretraining import check_transfer as check_parallel_transfer, SIGNATURE as PARALLEL_SIGNATURE
+    check_parallel_transfer(model, ckpt, normalized_source, load_scope)
+    if getattr(model, 'parallel_local_mode', None) == 'downstream':
+        representation_prefixes += ('align_region_word.', PARALLEL_SIGNATURE)
     if getattr(model, 'relation_ablation_variant', None):
         representation_prefixes += (RELATION_SIGNATURE,)
     if getattr(model, 'main_region_transfer', False):
@@ -2581,6 +2595,8 @@ def load_pretrained_backbone(
         print(f"[INFO] projection_only_v1: explicitly ignored legacy fusion tensors: {sorted(ignored_fusion)}")
     missing, unexpected = model.load_state_dict(loadable, strict=False)
     record_transfer(model, normalized_source)
+    from utils.parallel_local_pretraining import record_transfer as record_parallel_transfer
+    record_parallel_transfer(model, normalized_source)
     # Older class-context checkpoints predate the initialization anchor buffer.
     # Treat their loaded context as the anchor so enabling the new regularizer
     # never pulls an old checkpoint toward a fresh random initialization.

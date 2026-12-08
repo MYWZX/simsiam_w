@@ -201,7 +201,7 @@ def unpack_loaders(loaders):
 
 
 
-def _extract_representation_state(state: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+def _extract_representation_state(state: Dict[str, torch.Tensor], parallel_state=None) -> Dict[str, torch.Tensor]:
     """Keep persistent encoders/projections; include region projectors only with their signature."""
     prefixes = (
         "iqa.backbone.global_encoder.",
@@ -245,7 +245,15 @@ def _extract_representation_state(state: Dict[str, torch.Tensor]) -> Dict[str, t
         prefixes += ('iqa.align_region_word.', 'iqa.main_region_pretraining_signature',
                      'align_region_word.', 'main_region_pretraining_signature')
     prefixes += ('iqa.relation_module_ablation_signature', 'relation_module_ablation_signature')
+    parallel = 'iqa.parallel_local_pretraining_signature' in state
+    if parallel:
+        if parallel_state is None or set(parallel_state) != {'iqa.align_region_word.image_projection.weight', 'iqa.align_region_word.text_projection.weight'}:
+            raise RuntimeError('Parallel local compact export requires both same-epoch projection tensors')
+        prefixes += ('iqa.parallel_local_pretraining_signature',)
+    elif parallel_state is not None:
+        raise RuntimeError('Cannot attach parallel tensors to an unrelated representation')
     compact = {key: value for key, value in state.items() if key.startswith(prefixes)}
+    if parallel: compact.update(parallel_state)
     if not compact:
         raise RuntimeError("No downstream representation weights found in pretraining state.")
     return compact
@@ -1935,6 +1943,8 @@ def _pcgrad_backward(
 
 def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, optimizer_step_callback=None):
     model.train()
+    parallel_runtime = getattr(model, '_parallel_local_runtime', None)
+    if parallel_runtime is not None: parallel_runtime.begin_epoch(epoch)
     from utils.pretrain_phases import enforce_eval
     enforce_eval(model, cfg)
     tcfg = cfg["train"]
@@ -2158,6 +2168,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
                 optimizer_step_callback(successful)
 
         bs = image1.size(0)
+        if parallel_runtime is not None:
+            parallel_runtime.step(out['parallel_local_cache'], batch)
         for k, v in {
             "loss": loss, "img": l_img, "img_answer": l_img_answer,
             "img_prompt": l_img_prompt, "prompt_answer": l_prompt_answer,
@@ -2263,6 +2275,7 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
     if record_steps:
         ret.update(processed_steps=processed_steps, optimizer_updates=successful_updates,
                    amp_skipped_steps=processed_steps-successful_updates)
+    if parallel_runtime is not None: ret.update(parallel_runtime.end_epoch())
     return ret
 
 
@@ -2654,6 +2667,8 @@ def main():
     if args.max_runtime_hours is not None and (not math.isfinite(args.max_runtime_hours) or args.max_runtime_hours <= 0):
         raise ValueError("--max-runtime-hours must be finite and positive.")
     cfg = load_yaml(args.config)
+    if args.resume and cfg.get('model', {}).get('parallel_local'):
+        raise ValueError('Parallel local protocol requires fresh training; preserve interrupted checkpoints')
     if args.clip_large:
         configure_clip_large(cfg)
     if args.seed is not None:
@@ -2862,6 +2877,8 @@ def main():
     optimizer = build_optimizer(cfg, model)
     from utils.main_region_pretraining import record_initialization
     record_initialization(model, optimizer, cfg)
+    from utils.parallel_local_pretraining import initialize as initialize_parallel
+    parallel_runtime = initialize_parallel(model, optimizer, cfg, device)
     scheduler = CosineAnnealingLR(
         optimizer,
         T_max=int(cfg["train"].get("epochs", 40)),
@@ -3019,6 +3036,8 @@ def main():
             "cfg": cfg,
             "run_id": run_id,
         }
+        if parallel_runtime is not None:
+            ckpt['parallel_local'] = parallel_runtime.state_dict()
 
         cur_value, maximize, sel_key = get_pretrain_selection_value(metrics, cfg)
         is_best = (best is None) or (cur_value > best if maximize else cur_value < best)
@@ -3043,13 +3062,15 @@ def main():
                 record.update({"value": value, "epoch": epoch})
                 auxiliary_ckpt = {
                     "epoch": epoch,
-                    "model": _extract_representation_state(ckpt["model"]),
+                    "model": _extract_representation_state(ckpt["model"], parallel_runtime.transfer_state() if parallel_runtime is not None else None),
                     "checkpoint_scope": "representation",
                     "cfg": cfg,
                     "run_id": run_id,
                     "selection_metric": metric_key,
                     "selection_value": value,
                 }
+                if parallel_runtime is not None:
+                    auxiliary_ckpt['parallel_local_metadata'] = parallel_runtime.transfer_record()
                 atomic_save(auxiliary_ckpt, os.path.join(output_dir, filename), torch.save)
                 print(
                     f"Saved best {name} pretrain checkpoint: "
