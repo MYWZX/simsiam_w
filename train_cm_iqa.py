@@ -1148,14 +1148,16 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
     )
 
     rank_margin = float(tcfg.get("rank_margin", 0.02))
+    from utils.alignment_controls import alignment_pairwise_rank_settings
+    align_rank_margin, align_hard_ratio = alignment_pairwise_rank_settings(tcfg)
     if bool(tcfg.get("use_hard_rank", False)):
         hard_ratio = float(tcfg.get("hard_rank_ratio", 0.35))
         l_rank_quality = masked_hard_pairwise_label_ranking_loss(out["s_quality"], quality, qmask, margin=rank_margin, topk_ratio=hard_ratio)
-        l_rank_align = masked_hard_pairwise_label_ranking_loss(out["s_align"], align, amask, margin=rank_margin, topk_ratio=hard_ratio)
+        l_rank_align = masked_hard_pairwise_label_ranking_loss(out["s_align"], align, amask, margin=align_rank_margin, topk_ratio=align_hard_ratio)
         l_rank_final = masked_hard_pairwise_label_ranking_loss(out["s_final"], final_score, fmask, margin=rank_margin, topk_ratio=hard_ratio)
     else:
         l_rank_quality = masked_pairwise_label_ranking_loss(out["s_quality"], quality, qmask, margin=rank_margin)
-        l_rank_align = masked_pairwise_label_ranking_loss(out["s_align"], align, amask, margin=rank_margin)
+        l_rank_align = masked_pairwise_label_ranking_loss(out["s_align"], align, amask, margin=align_rank_margin)
         l_rank_final = masked_pairwise_label_ranking_loss(out["s_final"], final_score, fmask, margin=rank_margin)
 
     # Soft-SROCC auxiliary loss. This directly optimizes a differentiable
@@ -1476,6 +1478,9 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
     if semantic_pair is not None:
         losses.update(semantic_pair_rank=semantic_pair.detach(), weighted_semantic_pair_rank=weighted_semantic_pair.detach(),
                       semantic_pair_coverage=out['s_align'].new_tensor(semantic_count / image.size(0)))
+    if any(k in tcfg for k in ('align_pairwise_rank_margin', 'align_pairwise_hard_ratio')):
+        losses.update(align_pairwise_rank_margin=image.new_tensor(align_rank_margin),
+                      align_pairwise_hard_ratio=image.new_tensor(align_hard_ratio))
     return out, losses
 
 
@@ -1502,6 +1507,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch, prompt
     ]
     if cfg['train'].get('semantic_pair_rank'):
         keys += ['semantic_pair_rank', 'weighted_semantic_pair_rank', 'semantic_pair_coverage']
+    if any(k in cfg['train'] for k in ('align_pairwise_rank_margin', 'align_pairwise_hard_ratio')):
+        keys += ['align_pairwise_rank_margin', 'align_pairwise_hard_ratio']
     meters = {k: AverageMeter() for k in keys}
     pcfg = cfg.get("train", {}).get("pcgrad", {})
     pcgrad_enabled = bool(pcfg.get("enabled", False))
@@ -1954,6 +1961,8 @@ def get_selection_value(metrics: Dict, cfg: Dict) -> tuple[float, bool, str]:
 def main():
     args = parse_args()
     cfg = load_yaml(args.config)
+    from utils.alignment_controls import alignment_pairwise_rank_settings
+    alignment_pairwise_rank_settings(cfg.get('train', {}))
     if args.clip_large:
         configure_clip_large(cfg)
     if args.seed is not None:
