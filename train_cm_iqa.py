@@ -1481,6 +1481,11 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
     if any(k in tcfg for k in ('align_pairwise_rank_margin', 'align_pairwise_hard_ratio')):
         losses.update(align_pairwise_rank_margin=image.new_tensor(align_rank_margin),
                       align_pairwise_hard_ratio=image.new_tensor(align_hard_ratio))
+    from utils.alignment_gate_inputs import DEFAULT, MODES
+    mode = getattr(base_model, 'align_gate_input_mode', DEFAULT)
+    if mode != DEFAULT:
+        losses.update(align_gate_input_dim=image.new_tensor(out['align_gate_input'].shape[-1]),
+                      align_gate_mode_code=image.new_tensor(MODES[mode]))
     return out, losses
 
 
@@ -1509,6 +1514,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch, prompt
         keys += ['semantic_pair_rank', 'weighted_semantic_pair_rank', 'semantic_pair_coverage']
     if any(k in cfg['train'] for k in ('align_pairwise_rank_margin', 'align_pairwise_hard_ratio')):
         keys += ['align_pairwise_rank_margin', 'align_pairwise_hard_ratio']
+    if cfg.get('model', {}).get('align_gate', {}).get('input_mode', 'global_text_scores') != 'global_text_scores':
+        keys += ['align_gate_input_dim', 'align_gate_mode_code']
     meters = {k: AverageMeter() for k in keys}
     pcfg = cfg.get("train", {}).get("pcgrad", {})
     pcgrad_enabled = bool(pcfg.get("enabled", False))
@@ -2197,6 +2204,12 @@ def main():
 
     from utils.qa_residual_tuning import apply_post_load_qa_alpha
     qa_alpha_record = apply_post_load_qa_alpha(model, cfg, pretrain_path)
+    from utils.alignment_gate_inputs import initialization_record as gate_initialization_record
+    gate_record = gate_initialization_record(model)
+    if gate_record is not None:
+        print('[INFO] Alignment gate initialization:', gate_record)
+        logger.log(event='align_gate_initialization', epoch=0, metrics=gate_record)
+        if metadata is not None:metadata['align_gate_initialization'] = gate_record
     from utils.semantic_training import residual_initialization, ReviewedTrainPairs, SOURCE_SHA
     residual_record=residual_initialization(model)
     if residual_record:

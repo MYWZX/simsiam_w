@@ -1214,6 +1214,8 @@ class CrossModalIQAFullModel(nn.Module):
         apply_relation_ablation(self, cfg)
         from utils.parallel_local_pretraining import configure as configure_parallel_local
         configure_parallel_local(self, cfg)
+        from utils.alignment_gate_inputs import configure as configure_gate_inputs
+        configure_gate_inputs(self, cfg)
 
     def _freeze_quality_adapter_bn_running_stats(self):
         # eval() changes BatchNorm's source of statistics, not requires_grad.
@@ -1655,7 +1657,8 @@ class CrossModalIQAFullModel(nn.Module):
                 evidence_diagnostics['match_stat_' + name] = statistics[:, i]
         s_patch = torch.sigmoid(patch_logit)
 
-        gate_in = torch.cat([z_align, text_align, s_global.unsqueeze(-1), s_patch.unsqueeze(-1)], dim=-1)
+        from utils.alignment_gate_inputs import gate_input
+        gate_in = gate_input(self, z_align, evidence, text_align, s_global, s_patch)
         if self.align_output_mode == "learned":
             gate_logit = self.align_gate(gate_in).squeeze(-1)
             g = torch.sigmoid(gate_logit)
@@ -2593,6 +2596,8 @@ def load_pretrained_backbone(
         if absent:
             raise RuntimeError(f"Incomplete projection-only representation transfer: {sorted(absent)}")
         print(f"[INFO] projection_only_v1: explicitly ignored legacy fusion tensors: {sorted(ignored_fusion)}")
+    from utils.alignment_gate_inputs import check_representation_transfer as check_gate_transfer
+    check_gate_transfer(model, loadable, load_scope)
     missing, unexpected = model.load_state_dict(loadable, strict=False)
     record_transfer(model, normalized_source)
     from utils.parallel_local_pretraining import record_transfer as record_parallel_transfer
