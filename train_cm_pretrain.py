@@ -245,6 +245,8 @@ def _extract_representation_state(state: Dict[str, torch.Tensor], parallel_state
         prefixes += ('iqa.align_region_word.', 'iqa.main_region_pretraining_signature',
                      'align_region_word.', 'main_region_pretraining_signature')
     prefixes += ('iqa.relation_module_ablation_signature', 'relation_module_ablation_signature')
+    from utils.alignment_gate_inputs import SIGNATURE as GLA_GATE_SIGNATURE
+    prefixes += ('iqa.'+GLA_GATE_SIGNATURE, GLA_GATE_SIGNATURE)
     parallel = 'iqa.parallel_local_pretraining_signature' in state
     if parallel:
         if parallel_state is None or set(parallel_state) != {'iqa.align_region_word.image_projection.weight', 'iqa.align_region_word.text_projection.weight'}:
@@ -1943,6 +1945,9 @@ def _pcgrad_backward(
 
 def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, optimizer_step_callback=None):
     model.train()
+    gla_gate = getattr(model, 'iqa', None)
+    if getattr(gla_gate, 'gla_gate_pretrain_protocol', None):
+        gla_gate._gla_gate_training_calls = 0
     parallel_runtime = getattr(model, '_parallel_local_runtime', None)
     if parallel_runtime is not None: parallel_runtime.begin_epoch(epoch)
     from utils.pretrain_phases import enforce_eval
@@ -2276,6 +2281,11 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
         ret.update(processed_steps=processed_steps, optimizer_updates=successful_updates,
                    amp_skipped_steps=processed_steps-successful_updates)
     if parallel_runtime is not None: ret.update(parallel_runtime.end_epoch())
+    if getattr(gla_gate, 'gla_gate_pretrain_protocol', None):
+        from utils.alignment_gate_inputs import MODES
+        ret.update(gla_gate_forward_calls=gla_gate._gla_gate_training_calls,
+                   gla_gate_input_dim=gla_gate.align_gate[0].in_features,
+                   gla_gate_mode_code=MODES[gla_gate.align_gate_input_mode])
     return ret
 
 
@@ -2667,6 +2677,8 @@ def main():
     if args.max_runtime_hours is not None and (not math.isfinite(args.max_runtime_hours) or args.max_runtime_hours <= 0):
         raise ValueError("--max-runtime-hours must be finite and positive.")
     cfg = load_yaml(args.config)
+    if args.resume and cfg.get('model', {}).get('align_gate', {}).get('pretrain_protocol'):
+        raise ValueError('Versioned GLA gate pretraining requires fresh training; partial checkpoints preserved')
     if args.resume and cfg.get('model', {}).get('parallel_local'):
         raise ValueError('Parallel local protocol requires fresh training; preserve interrupted checkpoints')
     if args.clip_large:

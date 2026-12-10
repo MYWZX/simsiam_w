@@ -1659,6 +1659,9 @@ class CrossModalIQAFullModel(nn.Module):
 
         from utils.alignment_gate_inputs import gate_input
         gate_in = gate_input(self, z_align, evidence, text_align, s_global, s_patch)
+        if (getattr(self, 'gla_gate_pretrain_protocol', None) and self.training
+                and self.gla_gate_pretraining_stage == 'pretrain'):
+            self._gla_gate_training_calls = getattr(self, '_gla_gate_training_calls', 0) + 1
         if self.align_output_mode == "learned":
             gate_logit = self.align_gate(gate_in).squeeze(-1)
             g = torch.sigmoid(gate_logit)
@@ -2342,6 +2345,9 @@ def load_pretrained_backbone(
     check_parallel_transfer(model, ckpt, normalized_source, load_scope)
     if getattr(model, 'parallel_local_mode', None) == 'downstream':
         representation_prefixes += ('align_region_word.', PARALLEL_SIGNATURE)
+    from utils.alignment_gate_inputs import SIGNATURE as GLA_GATE_SIGNATURE
+    if getattr(model, 'gla_gate_pretrain_protocol', None):
+        representation_prefixes += (GLA_GATE_SIGNATURE,)
     if getattr(model, 'relation_ablation_variant', None):
         representation_prefixes += (RELATION_SIGNATURE,)
     if getattr(model, 'main_region_transfer', False):
@@ -2597,7 +2603,7 @@ def load_pretrained_backbone(
             raise RuntimeError(f"Incomplete projection-only representation transfer: {sorted(absent)}")
         print(f"[INFO] projection_only_v1: explicitly ignored legacy fusion tensors: {sorted(ignored_fusion)}")
     from utils.alignment_gate_inputs import check_representation_transfer as check_gate_transfer
-    check_gate_transfer(model, loadable, load_scope)
+    check_gate_transfer(model, loadable, load_scope, normalized_source, ckpt)
     missing, unexpected = model.load_state_dict(loadable, strict=False)
     record_transfer(model, normalized_source)
     from utils.parallel_local_pretraining import record_transfer as record_parallel_transfer
