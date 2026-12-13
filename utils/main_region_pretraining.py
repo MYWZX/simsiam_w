@@ -84,7 +84,8 @@ def record_initialization(model, optimizer, cfg):
     from utils.relation_module_ablation import PROTOCOL as RELATION_PROTOCOL, NO_AT_PROTOCOL, record as relation_record
     from utils.parallel_local_pretraining import PROTOCOL as PARALLEL_PROTOCOL
     from utils.alignment_gate_inputs import PRETRAIN_PROTOCOL as GLA_PROTOCOL, initialization_record as gate_record
-    if protocol not in (PROTOCOL, PROTOCOL60, RELATION_PROTOCOL, NO_AT_PROTOCOL, PARALLEL_PROTOCOL, GLA_PROTOCOL):
+    from utils.score_fusion_swap import PROTOCOL as FUSION_SWAP_PROTOCOL, record as fusion_swap_record
+    if protocol not in (PROTOCOL, PROTOCOL60, RELATION_PROTOCOL, NO_AT_PROTOCOL, PARALLEL_PROTOCOL, GLA_PROTOCOL, FUSION_SWAP_PROTOCOL):
         return
     from utils.task_gradient_probe import new_region_parameter_record
     names = {id(p): n for n, p in model.named_parameters()}
@@ -99,5 +100,7 @@ def record_initialization(model, optimizer, cfg):
         record['relation_module_ablation'] = relation
     if protocol == GLA_PROTOCOL:
         record['gla_gate'] = gate_record(model.iqa)
+    if protocol == FUSION_SWAP_PROTOCOL:
+        record['score_fusion_swap'] = fusion_swap_record(model.iqa)
     with (Path(cfg['output_dir']) / 'main_pretraining_initialization.json').open('x') as stream:
         json.dump(record, stream, indent=2)

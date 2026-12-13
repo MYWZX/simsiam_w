@@ -1216,6 +1216,8 @@ class CrossModalIQAFullModel(nn.Module):
         configure_parallel_local(self, cfg)
         from utils.alignment_gate_inputs import configure as configure_gate_inputs
         configure_gate_inputs(self, cfg)
+        from utils.score_fusion_swap import configure as configure_score_fusion_swap
+        configure_score_fusion_swap(self, cfg)
 
     def _freeze_quality_adapter_bn_running_stats(self):
         # eval() changes BatchNorm's source of statistics, not requires_grad.
@@ -1471,8 +1473,16 @@ class CrossModalIQAFullModel(nn.Module):
                 mix_logit = mix_logit + self.quality_sample_gate(
                     torch.cat([z_global, local_summary], dim=-1)
                 ).squeeze(-1)
-            mix = torch.sigmoid(mix_logit)
-            s_quality = mix * s_patch + (1.0 - mix) * s_global
+            if getattr(self, 'score_fusion_swap_variant', None) == 'quality_dynamic':
+                global_quality_feature = quality_residual if self.quality_adapter_mode == 'residual_feature' else z_quality_global
+                quality_score_gate_input = torch.cat([global_quality_feature, quality_local_feature,
+                    s_global.unsqueeze(-1), s_patch.unsqueeze(-1)], dim=-1)
+                global_weight = torch.sigmoid(self.quality_dynamic_gate(quality_score_gate_input).squeeze(-1))
+                mix = 1.0 - global_weight
+                s_quality = global_weight * s_global + mix * s_patch
+            else:
+                mix = torch.sigmoid(mix_logit)
+                s_quality = mix * s_patch + (1.0 - mix) * s_global
         quality_representation = z_quality_global
         if self.dual_quality_representation:
             feature_mix = torch.sigmoid(self.quality_feature_mix_logit)
@@ -1521,6 +1531,9 @@ class CrossModalIQAFullModel(nn.Module):
         }
         if self.anchor_global_source == "residual":
             result["quality_residual_global"] = quality_residual
+        if getattr(self, 'score_fusion_swap_variant', None) == 'quality_dynamic':
+            result['quality_score_gate_input'] = quality_score_gate_input
+            result['quality_score_gate_global_weight'] = global_weight
         if self.dual_quality_representation:
             result.update({"quality_representation": quality_representation,
                            "quality_local_feature": quality_local_feature,
@@ -1662,7 +1675,12 @@ class CrossModalIQAFullModel(nn.Module):
         if (getattr(self, 'gla_gate_pretrain_protocol', None) and self.training
                 and self.gla_gate_pretraining_stage == 'pretrain'):
             self._gla_gate_training_calls = getattr(self, '_gla_gate_training_calls', 0) + 1
-        if self.align_output_mode == "learned":
+        if getattr(self, 'score_fusion_swap_variant', None) == 'align_scalar':
+            local_weight = torch.sigmoid(self.align_score_mix_logit)
+            g = (1.0 - local_weight).expand_as(s_global)
+            gate_logit = (-self.align_score_mix_logit).expand_as(s_global)
+            s_align = local_weight * s_patch + (1.0 - local_weight) * s_global
+        elif self.align_output_mode == "learned":
             gate_logit = self.align_gate(gate_in).squeeze(-1)
             g = torch.sigmoid(gate_logit)
             s_align = g * s_global + (1.0 - g) * s_patch
@@ -2055,6 +2073,8 @@ class CrossModalIQAJointPretrain(nn.Module):
             image_clean, prompts=prompts,
             quality_mos_projector=self.quality_image_projector if self.quality_mos_via_pq else None,
         )
+        if getattr(self.iqa, 'score_fusion_swap_variant', None) and self.training:
+            self._score_fusion_clean_calls = getattr(self, '_score_fusion_clean_calls', 0) + 1
         img1 = self.iqa.backbone.encode_image(image1)
         img2 = self.iqa.backbone.encode_image(image2)
 
@@ -2343,6 +2363,10 @@ def load_pretrained_backbone(
     check_relation_transfer(model, ckpt, normalized_source, load_scope)
     from utils.parallel_local_pretraining import check_transfer as check_parallel_transfer, SIGNATURE as PARALLEL_SIGNATURE
     check_parallel_transfer(model, ckpt, normalized_source, load_scope)
+    from utils.score_fusion_swap import check_transfer as check_fusion_swap, SIGNATURE as FUSION_SWAP_SIGNATURE
+    check_fusion_swap(model, ckpt, normalized_source, load_scope)
+    if getattr(model, 'score_fusion_swap_variant', None):
+        representation_prefixes += (FUSION_SWAP_SIGNATURE,)
     if getattr(model, 'parallel_local_mode', None) == 'downstream':
         representation_prefixes += ('align_region_word.', PARALLEL_SIGNATURE)
     from utils.alignment_gate_inputs import SIGNATURE as GLA_GATE_SIGNATURE

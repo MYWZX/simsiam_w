@@ -459,6 +459,7 @@ def build_optimizer(cfg: Dict, model: nn.Module):
         "quality_local_encoder", "quality_feature_mix_logit",
         "local_patch_proj", "nss_proj", "nss_gate", "text_gate",
         "patch_quality_head", "global_quality_head", "quality_mix_logit", "quality_sample_gate",
+        "quality_dynamic_gate",
         "quality_distribution_head",
         "quality_adapter_head", "quality_adapter_gate_logit",
     )
@@ -466,6 +467,7 @@ def build_optimizer(cfg: Dict, model: nn.Module):
         "align_region_word", "align_evidence", "align_match_residual",
         "text_to_fused", "align_global_head", "align_patch_img_proj",
         "align_patch_txt_proj", "align_patch_head", "align_gate",
+        "align_score_mix_logit",
         "align_global_adapter", "align_patch_adapter", "align_text_adapter",
         "align_vmamba",
     )
@@ -1486,6 +1488,10 @@ def compute_losses(model, batch, device, cfg, prompt_bank=None, epoch: int | Non
     if mode != DEFAULT:
         losses.update(align_gate_input_dim=image.new_tensor(out['align_gate_input'].shape[-1]),
                       align_gate_mode_code=image.new_tensor(MODES[mode]))
+    variant = getattr(base_model, 'score_fusion_swap_variant', None)
+    if variant:
+        from utils.score_fusion_swap import IDS
+        losses['score_fusion_swap_code'] = image.new_tensor(IDS[variant])
     return out, losses
 
 
@@ -1516,6 +1522,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch, prompt
         keys += ['align_pairwise_rank_margin', 'align_pairwise_hard_ratio']
     if cfg.get('model', {}).get('align_gate', {}).get('input_mode', 'global_text_scores') != 'global_text_scores':
         keys += ['align_gate_input_dim', 'align_gate_mode_code']
+    if cfg.get('model', {}).get('score_fusion_swap'):
+        keys += ['score_fusion_swap_code']
     meters = {k: AverageMeter() for k in keys}
     pcfg = cfg.get("train", {}).get("pcgrad", {})
     pcgrad_enabled = bool(pcfg.get("enabled", False))
@@ -2204,6 +2212,11 @@ def main():
 
     from utils.qa_residual_tuning import apply_post_load_qa_alpha
     qa_alpha_record = apply_post_load_qa_alpha(model, cfg, pretrain_path)
+    from utils.score_fusion_swap import record as fusion_swap_record
+    fusion_swap = fusion_swap_record(model)
+    if fusion_swap is not None:
+        logger.log(event='score_fusion_swap_initialization', epoch=0, metrics=fusion_swap)
+        if metadata is not None:metadata['score_fusion_swap'] = fusion_swap
     from utils.alignment_gate_inputs import initialization_record as gate_initialization_record
     gate_record = gate_initialization_record(model)
     if gate_record is not None:

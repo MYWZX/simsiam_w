@@ -247,6 +247,8 @@ def _extract_representation_state(state: Dict[str, torch.Tensor], parallel_state
     prefixes += ('iqa.relation_module_ablation_signature', 'relation_module_ablation_signature')
     from utils.alignment_gate_inputs import SIGNATURE as GLA_GATE_SIGNATURE
     prefixes += ('iqa.'+GLA_GATE_SIGNATURE, GLA_GATE_SIGNATURE)
+    from utils.score_fusion_swap import SIGNATURE as FUSION_SWAP_SIGNATURE
+    prefixes += ('iqa.'+FUSION_SWAP_SIGNATURE, FUSION_SWAP_SIGNATURE)
     parallel = 'iqa.parallel_local_pretraining_signature' in state
     if parallel:
         if parallel_state is None or set(parallel_state) != {'iqa.align_region_word.image_projection.weight', 'iqa.align_region_word.text_projection.weight'}:
@@ -329,6 +331,7 @@ def build_optimizer(cfg: Dict, model: torch.nn.Module):
         "patch_quality_head",
         "global_quality_head",
         "quality_mix_logit",
+        "quality_dynamic_gate",
         "quality_aux_heads",
         "align_global_head",
         "align_patch_head",
@@ -377,7 +380,7 @@ def build_optimizer(cfg: Dict, model: torch.nn.Module):
             group_name = "fusion"
         elif canonical_name.startswith("text_to_fused"):
             group_name = "shared_projection"
-        elif canonical_name.startswith("align_gate"):
+        elif canonical_name.startswith(("align_gate", "align_score_mix_logit")):
             group_name = "align_gate"
         elif canonical_name.startswith(align_patch_prefixes):
             group_name = "align_patch"
@@ -1945,6 +1948,8 @@ def _pcgrad_backward(
 
 def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, optimizer_step_callback=None):
     model.train()
+    if getattr(getattr(model, 'iqa', None), 'score_fusion_swap_variant', None):
+        model._score_fusion_clean_calls = 0
     gla_gate = getattr(model, 'iqa', None)
     if getattr(gla_gate, 'gla_gate_pretrain_protocol', None):
         gla_gate._gla_gate_training_calls = 0
@@ -2281,6 +2286,10 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
         ret.update(processed_steps=processed_steps, optimizer_updates=successful_updates,
                    amp_skipped_steps=processed_steps-successful_updates)
     if parallel_runtime is not None: ret.update(parallel_runtime.end_epoch())
+    if getattr(getattr(model, 'iqa', None), 'score_fusion_swap_variant', None):
+        from utils.score_fusion_swap import IDS
+        ret.update(score_fusion_clean_calls=model._score_fusion_clean_calls,
+                   score_fusion_swap_code=IDS[model.iqa.score_fusion_swap_variant])
     if getattr(gla_gate, 'gla_gate_pretrain_protocol', None):
         from utils.alignment_gate_inputs import MODES
         ret.update(gla_gate_forward_calls=gla_gate._gla_gate_training_calls,
@@ -2677,6 +2686,8 @@ def main():
     if args.max_runtime_hours is not None and (not math.isfinite(args.max_runtime_hours) or args.max_runtime_hours <= 0):
         raise ValueError("--max-runtime-hours must be finite and positive.")
     cfg = load_yaml(args.config)
+    if args.resume and cfg.get('model', {}).get('score_fusion_swap'):
+        raise ValueError('Score fusion swap requires fresh training; interrupted outputs preserved')
     if args.resume and cfg.get('model', {}).get('align_gate', {}).get('pretrain_protocol'):
         raise ValueError('Versioned GLA gate pretraining requires fresh training; partial checkpoints preserved')
     if args.resume and cfg.get('model', {}).get('parallel_local'):
