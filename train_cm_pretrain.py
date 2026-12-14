@@ -1958,6 +1958,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
     from utils.pretrain_phases import enforce_eval
     enforce_eval(model, cfg)
     tcfg = cfg["train"]
+    from utils.simsiam_ratio_search import effective_weights
+    relation_weights = effective_weights(tcfg)
     record_steps = bool(tcfg.get("record_step_budget", False) or optimizer_step_callback is not None)
     processed_steps = successful_updates = 0
     supervision_view = str(tcfg.get("human_supervision_view", "augmented")).strip().lower()
@@ -2115,8 +2117,9 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
                 )
             )
 
+            relation_weights = effective_weights(tcfg)
             loss_quality = (
-                float(tcfg.get("lambda_quality_view_siam", tcfg.get("lambda_img_siam", 1.0))) * l_img
+                relation_weights[0] * l_img
                 + float(tcfg.get("lambda_rank", 0.0)) * supervised["rank"]
                 + float(tcfg.get("lambda_pretrain_srocc", 0.0)) * supervised["srocc"]
                 + float(tcfg.get("lambda_quality_reg", 0.0)) * supervised["quality_reg"]
@@ -2136,9 +2139,9 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
                 + quality_aux["quality_aux_total"]
             )
             loss_align = (
-                float(tcfg.get("lambda_img_answer", 1.0)) * l_img_answer
-                + float(tcfg.get("lambda_img_prompt", 1.0)) * l_img_prompt
-                + float(tcfg.get("lambda_prompt_answer", 0.5)) * l_prompt_answer
+                relation_weights[1] * l_img_answer
+                + relation_weights[2] * l_img_prompt
+                + relation_weights[3] * l_prompt_answer
                 + float(tcfg.get("lambda_prompt_answer_gap", 0.0)) * l_prompt_answer_gap
                 + float(tcfg.get("lambda_align_pretrain_reg", 0.0)) * supervised["align_reg"]
                 + float(tcfg.get("lambda_align_pretrain_rank", 0.0)) * supervised["align_rank"]
@@ -2253,6 +2256,13 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
                 f"residual_mae={meters['quality_residual_mae'].avg:.4f}"
             )
     ret = {k: m.avg for k, m in meters.items()}
+    from utils.simsiam_ratio_search import PROTOCOL as RATIO_PROTOCOL, NAMES as RELATION_NAMES
+    if tcfg.get('main_pretraining_protocol') == RATIO_PROTOCOL:
+        raw = ('img', 'img_answer', 'img_prompt', 'prompt_answer')
+        for name,key,weight in zip(RELATION_NAMES,raw,relation_weights):
+            ret['relation_weight_'+name] = weight
+            ret['relation_weighted_'+name] = weight*ret[key]
+        ret['relation_weight_total'] = sum(relation_weights)
     if all_quality_anchor_score:
         ret["quality_anchor_PLCC"] = _safe_corrcoef_np(
             all_quality_anchor_target, all_quality_anchor_score, kind="pearson"
@@ -2686,6 +2696,10 @@ def main():
     if args.max_runtime_hours is not None and (not math.isfinite(args.max_runtime_hours) or args.max_runtime_hours <= 0):
         raise ValueError("--max-runtime-hours must be finite and positive.")
     cfg = load_yaml(args.config)
+    from utils.simsiam_ratio_search import effective_weights, PROTOCOL as RATIO_PROTOCOL
+    effective_weights(cfg.get('train', {}))
+    if args.resume and cfg.get('train', {}).get('main_pretraining_protocol') == RATIO_PROTOCOL:
+        raise ValueError('Ratio candidates require fresh training; partial outputs preserved')
     if args.resume and cfg.get('model', {}).get('score_fusion_swap'):
         raise ValueError('Score fusion swap requires fresh training; interrupted outputs preserved')
     if args.resume and cfg.get('model', {}).get('align_gate', {}).get('pretrain_protocol'):
