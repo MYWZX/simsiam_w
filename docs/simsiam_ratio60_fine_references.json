@@ -1,0 +1,38 @@
+{
+  "answer225": {
+    "agiqa3k": {
+      "completion_sha256": "6e0f730799cbabcf63f9780c25fcae4aabe4e22abcce7e38a9decfd3809f863e",
+      "csv_sha256": "dab5507d591d6c36e32ce818fb5b3d49daba89e4ebc0063192ed5f35a8a554a3",
+      "source_run_id": "richhf18k_projection_only_v1_v2_simsiam_ratio60_v1_answer225_seed42"
+    },
+    "aigciqa2023": {
+      "completion_sha256": "b27a0fa226c8d80aea4e1e274dbe013481677e492a4d171dfaf49dec05a52c8d",
+      "csv_sha256": "76dc8e26e54faab12fa6b2bbac3ab19ef216707314e651f17af73a1ebda18c23",
+      "source_run_id": "richhf18k_projection_only_v1_v2_simsiam_ratio60_v1_answer225_seed42"
+    },
+    "pretrain": {
+      "completion_sha256": "a35b2a0def330eeb7308d1c41b61b72082c15eb3fd1663dc07a8856a0ecf3449",
+      "csv_sha256": "a7ee24cea439b26931df7d090c83ff6cbc6bd806486a8eff5ab4a5d1f1079176",
+      "source_run_id": "richhf18k_projection_only_v1_v2_simsiam_ratio60_v1_answer225_seed42"
+    },
+    "source_sha256": "d22749e8f91f36a7672bcb0ecbfed7ceeb4c28528620bc21a999c0bc9c92b51d"
+  },
+  "control": {
+    "agiqa3k": {
+      "completion_sha256": "aad6c033ff30458426cac9bde8223934405d7eada12a9a8e10c07d5eaa9fe1d0",
+      "csv_sha256": "2d0634e760ffd5b31f15f70cfb666b0698b0fc3b0be5e365b0cfd329050b37e6",
+      "source_run_id": "richhf18k_projection_only_v1_v2_main_region_60_v1_control_seed42"
+    },
+    "aigciqa2023": {
+      "completion_sha256": "ffffbb95c0849b3efcdb8a1ed224c3cf85db94339401c2dc7c65dfe1ae927b9a",
+      "csv_sha256": "00d85cc8332d35fa7459eadb13c39d6678f7e8128426463af071e7d8a59e2468",
+      "source_run_id": "richhf18k_projection_only_v1_v2_main_region_60_v1_control_seed42"
+    },
+    "pretrain": {
+      "completion_sha256": "a9e811d2bc4deb980213b675be847f04626960bebcb497658d1d6453c16c8a51",
+      "csv_sha256": "78f9560823735e31fac5d24db5f0577c3d5a50805b04dba9e9d0da558c13c1eb",
+      "source_run_id": "richhf18k_projection_only_v1_v2_main_region_60_v1_control_seed42"
+    },
+    "source_sha256": "88466f0b07e9c932404b316c33ef1a3facb09aaf03d1f7ec3a8576a09ff35814"
+  }
+}

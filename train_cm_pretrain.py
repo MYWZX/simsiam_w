@@ -2256,8 +2256,8 @@ def train_one_epoch(model, loader, optimizer, scaler, device, cfg, epoch: int, o
                 f"residual_mae={meters['quality_residual_mae'].avg:.4f}"
             )
     ret = {k: m.avg for k, m in meters.items()}
-    from utils.simsiam_ratio_search import PROTOCOL as RATIO_PROTOCOL, NAMES as RELATION_NAMES
-    if tcfg.get('main_pretraining_protocol') == RATIO_PROTOCOL:
+    from utils.simsiam_ratio_search import PROTOCOLS as RATIO_PROTOCOLS, NAMES as RELATION_NAMES
+    if tcfg.get('main_pretraining_protocol') in RATIO_PROTOCOLS:
         raw = ('img', 'img_answer', 'img_prompt', 'prompt_answer')
         for name,key,weight in zip(RELATION_NAMES,raw,relation_weights):
             ret['relation_weight_'+name] = weight
@@ -2696,9 +2696,9 @@ def main():
     if args.max_runtime_hours is not None and (not math.isfinite(args.max_runtime_hours) or args.max_runtime_hours <= 0):
         raise ValueError("--max-runtime-hours must be finite and positive.")
     cfg = load_yaml(args.config)
-    from utils.simsiam_ratio_search import effective_weights, PROTOCOL as RATIO_PROTOCOL
+    from utils.simsiam_ratio_search import effective_weights, PROTOCOLS as RATIO_PROTOCOLS
     effective_weights(cfg.get('train', {}))
-    if args.resume and cfg.get('train', {}).get('main_pretraining_protocol') == RATIO_PROTOCOL:
+    if args.resume and cfg.get('train', {}).get('main_pretraining_protocol') in RATIO_PROTOCOLS:
         raise ValueError('Ratio candidates require fresh training; partial outputs preserved')
     if args.resume and cfg.get('model', {}).get('score_fusion_swap'):
         raise ValueError('Score fusion swap requires fresh training; interrupted outputs preserved')
